@@ -269,15 +269,7 @@ export default function App() {
   return (
     <div className={`app-shell ${reduceMotion ? 'reduce-motion' : ''}`}>
       <header className="app-header">
-        <div>
-          <h1>{VI.appTitle}</h1>
-          <div className="subtitle">{VI.appSubtitle}</div>
-        </div>
-        <div className="header-actions">
-          <span className="subtitle">
-            {VI.statusLabels[runStatus] || runStatus}
-          </span>
-        </div>
+        <h1>{VI.appTitle}</h1>
       </header>
 
       <div className="mobile-tabs">
