@@ -1,6 +1,5 @@
 import React from 'react';
 import { formatNormalizationNotice, VI } from '../config/vi.js';
-import { resolveAlgorithmId } from '../algorithms/index.js';
 
 export default function ControlPanel({
   rawInput,
@@ -24,10 +23,8 @@ export default function ControlPanel({
 }) {
 
 
-  const needsSource = ['bfs', 'dfs', 'dijkstra', 'bellman_ford', 'prim', 'hamilton', 'auto_sp'].includes(
-    algorithmId
-  );
-  const needsTarget = ['bfs', 'dfs', 'dijkstra', 'bellman_ford', 'auto_sp'].includes(algorithmId);
+  const needsSource = ['dfs', 'hamilton'].includes(algorithmId);
+  const needsTarget = algorithmId === 'dfs';
   const showDfsMode = algorithmId === 'dfs';
 
   const report = graph?.normalizationReport;
@@ -93,23 +90,9 @@ export default function ControlPanel({
           value={algorithmId}
           onChange={(e) => onAlgorithmChange(e.target.value)}
         >
-          <option value="auto_sp">{VI.algorithms.auto_sp}</option>
-          <option value="bfs">{VI.algorithms.bfs}</option>
           <option value="dfs">{VI.algorithms.dfs}</option>
-          <option value="dijkstra">{VI.algorithms.dijkstra}</option>
-          <option value="bellman_ford">{VI.algorithms.bellman_ford}</option>
-          <option value="floyd_warshall">{VI.algorithms.floyd_warshall}</option>
-          <option value="kruskal">{VI.algorithms.kruskal}</option>
-          <option value="prim">{VI.algorithms.prim}</option>
           <option value="hamilton">{VI.algorithms.hamilton}</option>
         </select>
-
-        {algorithmId === 'auto_sp' && graph && (
-          <div role="status" aria-live="polite">
-            Thuật toán áp dụng:{' '}
-            <strong>{VI.algorithms[resolveAlgorithmId('auto_sp', graph)]}</strong>
-          </div>
-        )}
 
         {showDfsMode && (
           <label className="field-group" style={{ fontSize: '0.84rem' }}>

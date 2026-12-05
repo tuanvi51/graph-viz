@@ -4,7 +4,9 @@
 
 ## Thuật toán
 
-BFS, DFS, Dijkstra, Bellman–Ford, Floyd–Warshall, Kruskal, Prim và Hamilton Backtracking.
+Nhánh `demo` chỉ cho chọn và chạy **DFS** và **Hamilton Backtracking**. Mã nguồn 6 thuật toán còn lại vẫn được giữ nhưng không đăng ký vào bộ thực thi.
+
+Nhánh `main` chạy đủ BFS, DFS, Dijkstra, Bellman–Ford, Floyd–Warshall, Kruskal, Prim và Hamilton Backtracking.
 
 ## Chạy trên máy
 

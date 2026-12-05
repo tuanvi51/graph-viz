@@ -1,13 +1,13 @@
 /**
  * Bộ đồ thị mẫu chuẩn & hồi quy (tương ứng Phụ lục A đã tinh chỉnh cho 8 thuật toán).
  */
-export const PRESETS = [
+const ALL_PRESETS = [
   {
     id: 'A05',
     name: 'DAG không trọng số (có hướng)',
     directed: true,
     weighted: false,
-    defaultAlgo: 'bfs',
+    defaultAlgo: 'dfs',
     params: { source: 1, target: 5, dfsMode: 'cycle' },
     rawInput: '5 5\n1 2\n1 3\n2 4\n3 4\n4 5',
   },
@@ -111,3 +111,7 @@ export const PRESETS = [
     rawInput: '4 5\n1 2 3\n2 3 -2\n1 3 5\n3 4 2\n4 2 4',
   },
 ];
+
+export const PRESETS = ALL_PRESETS.filter((preset) =>
+  ['dfs', 'hamilton'].includes(preset.defaultAlgo)
+);
