@@ -4,7 +4,6 @@
  */
 export const VI = Object.freeze({
   appTitle: 'Trực quan hóa Thuật toán Đồ thị',
-  appSubtitle: 'React + SVG tương tác • 8 thuật toán đồ thị • Mô phỏng tiến/lùi từng bước',
 
   graphTypes: {
     undirected: 'Vô hướng',
