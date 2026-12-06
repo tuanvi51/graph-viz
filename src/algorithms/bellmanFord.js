@@ -1,10 +1,6 @@
 import { LIMITS } from '../config/limits.js';
 import { formatWeightUnits, safeAddUnits } from '../graph/fixedPoint.js';
 
-/**
- * Dựng danh sách cung định hướng cho Bellman-Ford.
- * Với đồ thị vô hướng, mỗi cạnh được duyệt theo cả hai chiều với cùng edgeId (KHÔNG bỏ cạnh cha).
- */
 function buildDirectedArcs(graph) {
   const arcs = [];
   for (const e of graph.edges) {

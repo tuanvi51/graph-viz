@@ -1,10 +1,4 @@
 import { LIMITS } from '../config/limits.js';
-
-/**
- * Thuật toán tìm một chu trình Hamilton bằng Backtracking (cài đặt bằng generator phẳng
- * với ngăn xếp tường minh, không dùng đệ quy yield*).
- * Bỏ qua trọng số; dừng ngay khi tìm thấy 1 chu trình; có ngân sách thời gian & số trạng thái.
- */
 export const hamiltonAlgorithm = {
   id: 'hamilton',
   name: 'Hamilton Backtracking',

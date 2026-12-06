@@ -1,12 +1,6 @@
 import { LIMITS } from '../config/limits.js';
 import { formatWeightUnits, safeAddUnits } from '../graph/fixedPoint.js';
 import { MinHeap } from '../graph/dataStructures.js';
-
-/**
- * Thuật toán Prim tìm cây/rừng khung nhỏ nhất (chỉ đồ thị vô hướng).
- * Dùng lazy binary min-heap với độ phức tạp O((n + m) log m).
- * Tự động tiếp tục ở các thành phần chưa thăm để trả về đủ rừng khung (tính cả đỉnh cô lập).
- */
 export const primAlgorithm = {
   id: 'prim',
   name: 'Prim',

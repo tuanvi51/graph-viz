@@ -2,10 +2,6 @@ import { LIMITS } from '../config/limits.js';
 import { formatWeightUnits, safeAddUnits } from '../graph/fixedPoint.js';
 import { DisjointSet } from '../graph/dataStructures.js';
 
-/**
- * Thuật toán Kruskal tìm cây/rừng khung nhỏ nhất (chỉ đồ thị vô hướng).
- * Nhận trọng số âm; bỏ qua cạnh khuyên có diễn giải; xử lý đủ rừng gồm k cây (cả đỉnh cô lập).
- */
 export const kruskalAlgorithm = {
   id: 'kruskal',
   name: 'Kruskal',

@@ -1,12 +1,6 @@
 import { LIMITS } from '../config/limits.js';
 import { formatWeightUnits, safeAddUnits } from '../graph/fixedPoint.js';
 import { MinHeap } from '../graph/dataStructures.js';
-
-/**
- * Thuật toán Dijkstra tìm đường đi ngắn nhất từ một đỉnh nguồn.
- * Dùng lazy binary min-heap với độ phức tạp O((n + m) log m).
- * Từ chối toàn bộ đồ thị nếu có cạnh trọng số âm (trọng số 0 hợp lệ).
- */
 export const dijkstraAlgorithm = {
   id: 'dijkstra',
   name: 'Dijkstra',

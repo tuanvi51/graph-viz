@@ -1,10 +1,4 @@
 import { LIMITS } from '../config/limits.js';
-
-/**
- * Cầu nối điều khiển Web Worker phía main thread.
- * Quản lý runId để lọc mọi thông điệp từ lượt chạy cũ, hỗ trợ hủy mềm & terminate cứng,
- * và cung cấp destroy() dọn tài nguyên khi component unmount.
- */
 export class AlgorithmWorkerClient {
   constructor(workerFactory = null) {
     this.workerFactory =

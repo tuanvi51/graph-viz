@@ -1,10 +1,5 @@
 import { LIMITS } from '../config/limits.js';
 
-/**
- * Thuật toán DFS (Depth-First Search) cài đặt bằng generator phẳng với ngăn xếp tường minh
- * (không dùng đệ quy yield* theo độ sâu).
- * Hỗ trợ: duyệt theo chiều sâu, tìm một đường đi a -> b, và phát hiện chu trình (kể cả đa cạnh & khuyên).
- */
 export const dfsAlgorithm = {
   id: 'dfs',
   name: 'DFS',

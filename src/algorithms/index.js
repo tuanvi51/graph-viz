@@ -18,11 +18,6 @@ export const ALGORITHM_REGISTRY = {
   hamilton: hamiltonAlgorithm,
 };
 
-/**
- * Chọn thuật toán thực tế cho ID đã chọn.
- * Với 'auto_sp': Không trọng số -> BFS; có trọng số không âm -> Dijkstra; có cạnh âm -> Bellman-Ford.
- * Khi người dùng chọn thủ công, tuyệt đối không âm thầm đổi sang thuật toán khác.
- */
 export function resolveAlgorithmId(selectedId, graph) {
   if (selectedId !== 'auto_sp') {
     return selectedId;

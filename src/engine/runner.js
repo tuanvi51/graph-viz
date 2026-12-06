@@ -1,9 +1,5 @@
 import { LIMITS } from '../config/limits.js';
 
-/**
- * Tạo bộ lập lịch nhường event loop dùng MessageChannel (fallback setTimeout 0).
- * Giúp nhận thông điệp hủy mềm giữa các đợt tính toán ngắn.
- */
 export function createMessageChannelScheduler() {
   if (typeof MessageChannel !== 'undefined') {
     const channel = new MessageChannel();

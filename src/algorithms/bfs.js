@@ -1,9 +1,5 @@
 import { LIMITS } from '../config/limits.js';
 
-/**
- * Thuật toán BFS (Breadth-First Search):
- * Duyệt theo chiều rộng và tìm đường đi ít cạnh nhất (bỏ qua trọng số).
- */
 export const bfsAlgorithm = {
   id: 'bfs',
   name: 'BFS',

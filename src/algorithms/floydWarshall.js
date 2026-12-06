@@ -67,12 +67,6 @@ export function reconstructFloydPath(fwResult, u, v) {
   };
 }
 
-/**
- * Thuật toán Floyd–Warshall tìm đường đi ngắn nhất cho mọi cặp đỉnh.
- * Dùng BigInt cho toàn bộ tính toán trung gian để tránh tràn số lũy thừa khi có chu trình âm;
- * chỉ chuyển khoảng cách hữu hạn sang Number sau khi phân loại chu trình âm và kiểm tra miền.
- * Mọi giá trị đưa vào event/lịch sử đều mã hóa sang chuỗi (không để BigInt trần gây lỗi JSON.stringify).
- */
 export const floydWarshallAlgorithm = {
   id: 'floyd_warshall',
   name: 'Floyd–Warshall',
