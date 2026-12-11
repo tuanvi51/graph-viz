@@ -1,0 +1,198 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum GraphInputFormat {
+  TXT_EDGE_LIST
+  CSV
+  JSON
+}
+
+enum CacheScope {
+  SHARED
+  PRIVATE
+}
+
+enum JobStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+  TIMEOUT
+  CANCELLED
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  name         String
+  role         Role     @default(USER)
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  refreshTokens      RefreshToken[]
+  quota              UserQuota?
+  graphs             UserGraph[]
+  jobs               ComputationJob[]
+  idempotencyRecords IdempotencyRecord[]
+
+  @@map("users")
+}
+
+model UserQuota {
+  userId            String   @id @map("user_id")
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  maxStorageBytes   BigInt   @default(104857600) @map("max_storage_bytes") // 100 MiB
+  maxConcurrentJobs Int      @default(2) @map("max_concurrent_jobs")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@map("user_quotas")
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid())
+  tokenHash String    @unique @map("token_hash")
+  userId    String    @map("user_id")
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime  @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  userAgent String?   @map("user_agent")
+  ipAddress String?   @map("ip_address")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("refresh_tokens")
+}
+
+model GraphBlob {
+  id              String   @id @default(uuid())
+  graphHash       String   @unique @map("graph_hash")
+  directed        Boolean
+  weighted        Boolean
+  hasNegativeEdge Boolean  @default(false) @map("has_negative_edge")
+  vertexCount     Int      @map("vertex_count")
+  edgeCount       Int      @map("edge_count")
+  sizeBytes       BigInt   @map("size_bytes")
+  storageKey      String   @map("storage_key")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  userGraphs UserGraph[]
+  caches     ComputationCache[]
+  jobs       ComputationJob[]
+
+  @@map("graph_blobs")
+}
+
+model UserGraph {
+  id                 String           @id @default(uuid())
+  userId             String           @map("user_id")
+  user               User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  graphBlobId        String           @map("graph_blob_id")
+  graphBlob          GraphBlob        @relation(fields: [graphBlobId], references: [id], onDelete: Restrict)
+  title              String
+  originalFilename   String?          @map("original_filename")
+  inputFormat        GraphInputFormat @default(TXT_EDGE_LIST) @map("input_format")
+  labelMapStorageKey String?          @map("label_map_storage_key")
+  metadata           Json?
+  deletedAt          DateTime?        @map("deleted_at")
+  createdAt          DateTime         @default(now()) @map("created_at")
+  updatedAt          DateTime         @updatedAt @map("updated_at")
+
+  jobs ComputationJob[]
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([graphBlobId])
+  @@map("user_graphs")
+}
+
+model ComputationCache {
+  id                  String     @id @default(uuid())
+  cacheKey            String     @unique @map("cache_key")
+  scope               CacheScope @default(SHARED)
+  ownerUserId         String?    @map("owner_user_id")
+  graphBlobId         String     @map("graph_blob_id")
+  graphBlob           GraphBlob  @relation(fields: [graphBlobId], references: [id], onDelete: Cascade)
+  algorithmId         String     @map("algorithm_id")
+  paramsHash          String     @map("params_hash")
+  algoVersion         Int        @default(1) @map("algo_version")
+  summaryJson         Json       @map("summary_json")
+  previewSubgraphJson Json?      @map("preview_subgraph_json")
+  outputStorageKey    String?    @map("output_storage_key")
+  computeTimeMs       Int        @map("compute_time_ms")
+  lastAccessedAt      DateTime   @default(now()) @map("last_accessed_at")
+  expiresAt           DateTime?  @map("expires_at")
+  createdAt           DateTime   @default(now()) @map("created_at")
+
+  jobs ComputationJob[]
+
+  @@index([graphBlobId, algorithmId])
+  @@index([scope, ownerUserId])
+  @@index([expiresAt])
+  @@index([lastAccessedAt])
+  @@map("computation_caches")
+}
+
+model ComputationJob {
+  id                   String            @id @default(uuid())
+  userId               String            @map("user_id")
+  user                 User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userGraphId          String?           @map("user_graph_id")
+  userGraph            UserGraph?        @relation(fields: [userGraphId], references: [id], onDelete: SetNull)
+  graphBlobId          String            @map("graph_blob_id")
+  graphBlob            GraphBlob         @relation(fields: [graphBlobId], references: [id], onDelete: Restrict)
+  cacheId              String?           @map("cache_id")
+  cache                ComputationCache? @relation(fields: [cacheId], references: [id], onDelete: SetNull)
+  cacheScope           CacheScope        @default(SHARED) @map("cache_scope")
+  labelMapStorageKey   String?           @map("label_map_storage_key")
+  outputStorageKey     String?           @map("output_storage_key")
+  artifactExpiresAt    DateTime?         @map("artifact_expires_at")
+  requestedAlgorithmId String            @map("requested_algorithm_id")
+  resolvedAlgorithmId  String            @map("resolved_algorithm_id")
+  params               Json
+  status               JobStatus         @default(PENDING)
+  cacheHit             Boolean           @default(false) @map("cache_hit")
+  summaryJson          Json?             @map("summary_json")
+  previewSubgraphJson  Json?             @map("preview_subgraph_json")
+  errorCode            String?           @map("error_code")
+  errorMessage         String?           @map("error_message")
+  createdAt            DateTime          @default(now()) @map("created_at")
+  startedAt            DateTime?         @map("started_at")
+  completedAt          DateTime?         @map("completed_at")
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([userId, status])
+  @@index([status, createdAt])
+  @@index([artifactExpiresAt])
+  @@map("computation_jobs")
+}
+
+model IdempotencyRecord {
+  id             String   @id @default(uuid())
+  userId         String   @map("user_id")
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  operation      String
+  key            String
+  requestHash    String   @map("request_hash")
+  responseStatus Int      @map("response_status")
+  responseBody   Json     @map("response_body")
+  resourceId     String?  @map("resource_id")
+  expiresAt      DateTime @map("expires_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@unique([userId, operation, key])
+  @@index([expiresAt])
+  @@map("idempotency_records")
+}

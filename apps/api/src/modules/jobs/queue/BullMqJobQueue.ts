@@ -1,0 +1,276 @@
+import { EventEmitter } from 'node:events';
+import { Queue, QueueEvents } from 'bullmq';
+import { Redis } from 'ioredis';
+import type { PrismaClient } from '@prisma/client';
+import type { Logger } from 'pino';
+import type {
+  CancelJobOutcome,
+  JobProgressEvent,
+  JobQueue,
+  QueueStats,
+} from '../../../core/queue/JobQueue.js';
+
+export const GRAPH_JOBS_QUEUE_NAME = 'graph-jobs';
+
+export interface BullMqQueueClientLike {
+  add(name: string, data: { jobId: string }, opts?: { jobId?: string; removeOnComplete?: boolean; removeOnFail?: boolean }): Promise<unknown>;
+  getJob(jobId: string): Promise<{ remove?: () => Promise<void> } | null | undefined>;
+  getJobCounts(...types: string[]): Promise<Record<string, number>>;
+  close(): Promise<void>;
+}
+
+export interface BullMqEventsLike {
+  on(event: string, listener: (...args: unknown[]) => void): void;
+  off?(event: string, listener: (...args: unknown[]) => void): void;
+  close(): Promise<void>;
+}
+
+export interface RedisPubLike {
+  publish(channel: string, message: string): Promise<number>;
+  quit(): Promise<unknown>;
+}
+
+export interface BullMqJobQueueOptions {
+  prisma: PrismaClient;
+  logger: Logger;
+  redisUrl: string;
+  maxWorkers: number;
+  maxQueueDepth: number;
+  queueClient?: BullMqQueueClientLike;
+  eventsClient?: BullMqEventsLike;
+  pubClient?: RedisPubLike;
+}
+
+export class BullMqJobQueue implements JobQueue {
+  private readonly prisma: PrismaClient;
+  private readonly logger: Logger;
+  private readonly maxWorkers: number;
+  private readonly maxQueueDepth: number;
+  private readonly queue: BullMqQueueClientLike;
+  private readonly queueEvents: BullMqEventsLike;
+  private readonly pub: RedisPubLike;
+  private readonly events = new EventEmitter();
+  private cachedStats: QueueStats;
+
+  constructor(options: BullMqJobQueueOptions) {
+    this.prisma = options.prisma;
+    this.logger = options.logger;
+    this.maxWorkers = options.maxWorkers;
+    this.maxQueueDepth = options.maxQueueDepth;
+    this.cachedStats = {
+      maxWorkers: this.maxWorkers,
+      activeWorkers: 0,
+      queuedCount: 0,
+      maxQueueDepth: this.maxQueueDepth,
+    };
+
+    const connection = { url: options.redisUrl, maxRetriesPerRequest: null };
+    this.queue =
+      options.queueClient ??
+      (new Queue(GRAPH_JOBS_QUEUE_NAME, { connection }) as unknown as BullMqQueueClientLike);
+    this.queueEvents =
+      options.eventsClient ??
+      (new QueueEvents(GRAPH_JOBS_QUEUE_NAME, { connection }) as unknown as BullMqEventsLike);
+    this.pub = options.pubClient ?? new Redis(options.redisUrl);
+
+    this.queueEvents.on('progress', (...args: unknown[]) => {
+      const payload = args[0] as { jobId?: string; data?: { stage?: string } } | undefined;
+      if (payload?.jobId && payload.data?.stage) {
+        this.events.emit(`job:${payload.jobId}`, {
+          jobId: payload.jobId,
+          status: 'RUNNING',
+          stage: payload.data.stage,
+        } satisfies JobProgressEvent);
+      }
+    });
+
+    this.queueEvents.on('completed', (...args: unknown[]) => {
+      const payload = args[0] as { jobId?: string } | undefined;
+      if (payload?.jobId) {
+        this.events.emit(`job:${payload.jobId}`, {
+          jobId: payload.jobId,
+          status: 'COMPLETED',
+          stage: 'COMPLETED',
+        } satisfies JobProgressEvent);
+      }
+      void this.refreshStats().catch(() => {});
+    });
+
+    this.queueEvents.on('drained', () => {
+      void this.refreshStats().catch(() => {});
+    });
+
+    this.queueEvents.on('failed', (...args: unknown[]) => {
+      const payload = args[0] as { jobId?: string; failedReason?: string } | undefined;
+      if (payload?.jobId) {
+        const failedJobId = payload.jobId;
+        const failedReason = payload.failedReason ?? 'Tác vụ worker gặp lỗi bất ngờ';
+        void this.prisma.computationJob
+          .updateMany({
+            where: { id: failedJobId, status: { in: ['PENDING', 'RUNNING'] } },
+            data: {
+              status: 'FAILED',
+              errorCode: 'WORKER_CRASHED',
+              errorMessage: failedReason,
+              completedAt: new Date(),
+            },
+          })
+          .catch(() => {});
+        this.events.emit(`job:${failedJobId}`, {
+          jobId: failedJobId,
+          status: 'FAILED',
+          stage: 'FAILED',
+          errorCode: 'WORKER_CRASHED',
+          errorMessage: failedReason,
+        } satisfies JobProgressEvent);
+      }
+      void this.refreshStats().catch(() => {});
+    });
+  }
+
+  getStats(): QueueStats {
+    return this.cachedStats;
+  }
+
+  async isQueueFull(): Promise<boolean> {
+    const stats = await this.refreshStats();
+    return stats.queuedCount >= stats.maxQueueDepth;
+  }
+
+  async refreshStats(): Promise<QueueStats> {
+    const counts = await this.queue.getJobCounts('waiting', 'active', 'delayed');
+    this.cachedStats = {
+      maxWorkers: this.maxWorkers,
+      activeWorkers: counts.active ?? 0,
+      queuedCount: (counts.waiting ?? 0) + (counts.delayed ?? 0),
+      maxQueueDepth: this.maxQueueDepth,
+    };
+    return this.cachedStats;
+  }
+
+  enqueue(jobId: string): void {
+    void this.queue
+      .add(
+        'compute',
+        { jobId },
+        {
+          jobId,
+          removeOnComplete: true,
+          removeOnFail: true,
+        }
+      )
+      .then(() => this.refreshStats())
+      .catch((err) => {
+        this.logger.error({ err, jobId }, 'Failed to enqueue job to BullMQ');
+      });
+  }
+
+  subscribeJobEvents(
+    jobId: string,
+    listener: (ev: JobProgressEvent) => void
+  ): () => void {
+    const channel = `job:${jobId}`;
+    this.events.on(channel, listener);
+    return () => {
+      this.events.off(channel, listener);
+    };
+  }
+
+  async cancel(jobId: string): Promise<CancelJobOutcome> {
+    const now = new Date();
+    const cancelledPending = await this.prisma.computationJob.updateMany({
+      where: { id: jobId, status: 'PENDING' },
+      data: {
+        status: 'CANCELLED',
+        errorCode: 'CANCELLED_BY_USER',
+        errorMessage: 'Tác vụ đã bị hủy bởi người dùng',
+        completedAt: now,
+      },
+    });
+
+    if (cancelledPending.count === 1) {
+      try {
+        const bullJob = await this.queue.getJob(jobId);
+        await bullJob?.remove?.();
+      } catch {
+        // Worker also checks DB status before running
+      }
+      this.events.emit(`job:${jobId}`, {
+        jobId,
+        status: 'CANCELLED',
+        stage: 'CANCELLED',
+        errorCode: 'CANCELLED_BY_USER',
+      } satisfies JobProgressEvent);
+      void this.refreshStats().catch(() => {});
+      return 'CANCELLED';
+    }
+
+    const cancelledRunning = await this.prisma.computationJob.updateMany({
+      where: { id: jobId, status: 'RUNNING' },
+      data: {
+        status: 'CANCELLED',
+        errorCode: 'CANCELLED_BY_USER',
+        errorMessage: 'Tác vụ đã bị hủy bởi người dùng',
+        completedAt: now,
+      },
+    });
+
+    if (cancelledRunning.count === 1) {
+      await this.pub.publish('prj1:job:cancel', jobId);
+      this.events.emit(`job:${jobId}`, {
+        jobId,
+        status: 'CANCELLED',
+        stage: 'CANCELLED',
+        errorCode: 'CANCELLED_BY_USER',
+      } satisfies JobProgressEvent);
+      void this.refreshStats().catch(() => {});
+      return 'CANCELLED';
+    }
+
+    const exists = await this.prisma.computationJob.findUnique({
+      where: { id: jobId },
+      select: { id: true },
+    });
+    return exists ? 'NOT_CANCELLABLE' : 'NOT_FOUND';
+  }
+
+  async reconcileOnStartup(): Promise<void> {
+    const runningJobs = await this.prisma.computationJob.findMany({
+      where: { status: 'RUNNING' },
+      select: { id: true },
+    });
+    const now = new Date();
+    for (const rJob of runningJobs) {
+      const existing = await this.queue.getJob(rJob.id);
+      if (!existing) {
+        await this.prisma.computationJob.updateMany({
+          where: { id: rJob.id, status: 'RUNNING' },
+          data: {
+            status: 'FAILED',
+            errorCode: 'SERVER_RESTARTED',
+            errorMessage: 'Tiến trình worker đã dừng trước khi tác vụ hoàn tất',
+            completedAt: now,
+          },
+        });
+      }
+    }
+
+    const pendingJobs = await this.prisma.computationJob.findMany({
+      where: { status: 'PENDING' },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true },
+    });
+    for (const job of pendingJobs) {
+      this.enqueue(job.id);
+    }
+    await this.refreshStats().catch(() => {});
+  }
+
+  async shutdown(): Promise<void> {
+    await Promise.allSettled([
+      this.queueEvents.close(),
+      this.queue.close(),
+      this.pub.quit(),
+    ]);
+  }
+}

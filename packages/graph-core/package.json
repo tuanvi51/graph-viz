@@ -1,0 +1,28 @@
+{
+  "name": "@prj/graph-core",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./limits": "./src/limits.js",
+    "./fixedPoint": "./src/graph/fixedPoint.js",
+    "./dataStructures": "./src/graph/dataStructures.js",
+    "./graphParser": "./src/graph/graphParser.js",
+    "./canonicalizer": "./src/canonicalizer.js",
+    "./compactGraph": "./src/compactGraph.js",
+    "./formats": "./src/formats/graphFormats.js",
+    "./generator": "./src/generator.js",
+    "./hash": "./src/hash.js",
+    "./algorithms": "./src/algorithms/index.js",
+    "./algorithms/*": "./src/algorithms/*.js"
+  }
+}
