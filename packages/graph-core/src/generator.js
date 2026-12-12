@@ -31,10 +31,10 @@ export function generateSampleGraph({
   const edges = [];
   const addEdge = (u, v, w) => {
     if (u === v) return false;
-    const key = directed ? `${u}>${v}` : `${Math.min(u, v)}-${Math.max(u, v)}`;
+    const key = effDirected ? `${u}>${v}` : `${Math.min(u, v)}-${Math.max(u, v)}`;
     if (edgeSet.has(key)) return false;
     edgeSet.add(key);
-    edges.push(weighted ? `${u} ${v} ${w}` : `${u} ${v}`);
+    edges.push(effWeighted ? `${u} ${v} ${w}` : `${u} ${v}`);
     return true;
   };
 

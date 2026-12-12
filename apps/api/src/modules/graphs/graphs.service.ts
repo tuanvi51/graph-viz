@@ -254,6 +254,12 @@ export class GraphsService {
     return {
       ...toSummaryDto(record),
       rawInput,
+      ...(rawInput && record.labelMapStorageKey ? {
+        displayLabels: Object.fromEntries(
+          (JSON.parse(await this.storage.getText(record.labelMapStorageKey)) as Array<string | null>)
+            .flatMap((label, index) => label == null ? [] : [[index, String(label)]])
+        ),
+      } : {}),
       metadata: (record.metadata as Record<string, unknown> | null) ?? null,
     };
   }

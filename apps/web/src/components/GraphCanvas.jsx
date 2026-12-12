@@ -62,6 +62,8 @@ export default function GraphCanvas({
     if (!ctrl || !graph) return;
     if(!layout)return;
     ctrl.setGraph(graph, layout.positions, []);
+    setHoverInfo(null);
+    setSelectedInfo(null);
     ctrl.routes=structuredClone(layout.edgeRoutes);
     ctrl._updateAllGeometry();
     ctrl.fitToView();
@@ -163,13 +165,13 @@ export default function GraphCanvas({
       <div className="canvas-hud">
         {activeTip?.type === 'node' ? (
           <span>
-            Đỉnh <strong>{activeTip.id}</strong>{' '}
+            Đỉnh <strong>{graph?.displayLabels?.[activeTip.id] ?? activeTip.id}</strong>{' '}
 
           </span>
         ) : activeTip?.type === 'edge' && activeTip.edge ? (
           <span>
-            Cạnh {activeTip.edge.u}{' '}
-            {graph?.directed ? '→' : '—'} {activeTip.edge.v}
+            Cạnh {graph?.displayLabels?.[activeTip.edge.u] ?? activeTip.edge.u}{' '}
+            {graph?.directed ? '→' : '—'} {graph?.displayLabels?.[activeTip.edge.v] ?? activeTip.edge.v}
             {graph?.weighted ? ` • trọng số: ${activeTip.edge.weightLabel}` : ''}
             {activeTip.edge.sourceLine ? ` (dòng ${activeTip.edge.sourceLine})` : ''}
           </span>

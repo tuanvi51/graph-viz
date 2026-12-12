@@ -38,6 +38,7 @@ export function createErrorHandler(logger: Logger, isProduction: boolean) {
           ...(requestId ? { requestId } : {}),
         },
       };
+      if (err.code === ERROR_CODES.QUEUE_FULL) res.setHeader('Retry-After', '1');
       res.status(err.statusCode).json(body);
       return;
     }

@@ -73,8 +73,8 @@ export const SERVER_LIMITS = Object.freeze({
 export const ALGO_VERSIONS = Object.freeze({
   bfs: 1,
   dfs: 1,
-  dijkstra: 1,
-  bellman_ford: 1,
+  dijkstra: 2,
+  bellman_ford: 2,
   floyd_warshall: 1,
   kruskal: 1,
   prim: 1,

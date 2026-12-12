@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { LIMITS } from '../config/limits.js';
 import {
   deleteUserGraph,
   getUserGraphDetail,
   listUserGraphs,
 } from '../services/graphService.js';
 
-export default function SavedGraphsDrawer({ isOpen, onClose, onLoadGraph }) {
+export default function SavedGraphsDrawer({ isOpen, onClose, onLoadGraph, onRunServerGraph }) {
   const [graphs, setGraphs] = useState([]);
   const [nextCursor, setNextCursor] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -65,8 +66,8 @@ export default function SavedGraphsDrawer({ isOpen, onClose, onLoadGraph }) {
     setError('');
     try {
       const detail = await getUserGraphDetail(id);
-      if (detail.rawInput === null) {
-        setError('Đồ thị này quá lớn để nạp trực tiếp lên canvas trình duyệt.');
+      if (detail.rawInput == null || detail.vertexCount > LIMITS.MAX_VERTICES || detail.edgeCount > LIMITS.MAX_EDGES) {
+        setError('Đồ thị này quá lớn để nạp lên canvas (200 đỉnh, 1000 cạnh). Dùng Chạy đồ thị lớn để chạy trên server và xem preview.');
         return;
       }
       await onLoadGraph(detail);
@@ -146,6 +147,11 @@ export default function SavedGraphsDrawer({ isOpen, onClose, onLoadGraph }) {
                   </div>
                 </div>
                 <div className="saved-item-actions">
+                  {onRunServerGraph && (
+                    <button type="button" disabled={deletingId === item.id} onClick={() => onRunServerGraph(item)}>
+                      Chạy trên server
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="primary"

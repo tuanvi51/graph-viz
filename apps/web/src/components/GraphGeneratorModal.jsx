@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { generateSampleGraph } from '@prj/graph-core/generator';
+import { LIMITS } from '../config/limits.js';
 
 export default function GraphGeneratorModal({ isOpen, onClose, onApplyGenerated }) {
   const [type, setType] = useState('random_sparse');
@@ -20,7 +21,7 @@ export default function GraphGeneratorModal({ isOpen, onClose, onApplyGenerated 
 
   if (!isOpen) return null;
 
-  const handleGenerateToCanvas = () => {
+  const handleGenerateToCanvas = async () => {
     setError('');
     const numN = Number(n);
     if (!Number.isInteger(numN) || numN < 2 || numN > 200) {
@@ -34,7 +35,14 @@ export default function GraphGeneratorModal({ isOpen, onClose, onApplyGenerated 
       weighted,
       seed: Number(seed) || 42,
     });
-    onApplyGenerated(generated);
+    if (generated.m > LIMITS.MAX_EDGES) {
+      setError(`Đồ thị có ${generated.m} cạnh, vượt giới hạn canvas ${LIMITS.MAX_EDGES} cạnh. Hãy giảm số đỉnh hoặc tải file .txt.`);
+      return;
+    }
+    if (!await onApplyGenerated(generated)) {
+      setError('Không thể nạp đồ thị lên canvas.');
+      return;
+    }
     onClose();
   };
 

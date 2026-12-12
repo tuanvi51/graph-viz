@@ -9,6 +9,27 @@ on:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: prj1_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/prj1_test?schema=public
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/prj1_test?schema=public
+      TEST_REDIS_URL: redis://localhost:6379
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -17,7 +38,9 @@ jobs:
           cache: 'npm'
       - run: npm ci
       - run: npm --workspace=@prj/api run prisma:generate
+      - run: npm --workspace=@prj/api run prisma:deploy
       - run: npm run build:shared
       - run: npm run typecheck
       - run: npm run build
       - run: npm test
+      - run: npm run test:api

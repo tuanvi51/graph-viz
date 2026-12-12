@@ -20,7 +20,7 @@ const STAGE_LABELS = {
   CANCELLED: 'Đã hủy',
 };
 
-export default function LargeJobPanel({ isOpen, onClose, onPreviewSubgraph }) {
+export default function LargeJobPanel({ isOpen, onClose, onPreviewSubgraph, initialGraph = null }) {
   const [file, setFile] = useState(null);
   const [title, setTitle] = useState('');
   const [inputFormat, setInputFormat] = useState('AUTO');
@@ -40,6 +40,18 @@ export default function LargeJobPanel({ isOpen, onClose, onPreviewSubgraph }) {
   const [error, setError] = useState('');
 
   useEffect(() => {
+    if (!initialGraph) return;
+    setUploadedGraph(initialGraph);
+    setFile(null);
+    setTitle(initialGraph.title);
+    setDirected(initialGraph.directed);
+    setWeighted(initialGraph.weighted);
+    setJob(null);
+    setStage('');
+    setError('');
+  }, [initialGraph]);
+
+  useEffect(() => {
     if (!isOpen) return undefined;
     const onKey = (e) => {
       if (e.key === 'Escape') onClose();
@@ -53,28 +65,34 @@ export default function LargeJobPanel({ isOpen, onClose, onPreviewSubgraph }) {
       return undefined;
     }
 
-    const unsubscribe = subscribeServerJobProgress(
-      job.id,
-      async (ev) => {
-        if (ev.stage) setStage(ev.stage);
-        if (
-          ev.status === 'COMPLETED' ||
-          ev.status === 'FAILED' ||
-          ev.status === 'TIMEOUT' ||
-          ev.status === 'CANCELLED'
-        ) {
-          try {
-            const latest = await getServerJob(job.id);
-            setJob(latest);
-          } catch {
-            // ignore transient refresh error
-          }
+    let active = true;
+    let refreshing = false;
+    const refresh = async () => {
+      if (!active || refreshing) return;
+      refreshing = true;
+      try {
+        const latest = await getServerJob(job.id);
+        if (active) {
+          setJob(latest);
+          if (!['PENDING', 'RUNNING'].includes(latest.status)) setStage(latest.status);
         }
-      },
-      () => {}
-    );
-
-    return () => unsubscribe();
+      } catch {
+        // Retry on the next poll if the event stream or this request failed.
+      } finally {
+        refreshing = false;
+      }
+    };
+    const unsubscribe = subscribeServerJobProgress(job.id, ev => {
+      if (!active) return;
+      if (ev.stage) setStage(ev.stage);
+      if (!['PENDING', 'RUNNING'].includes(ev.status)) void refresh();
+    }, refresh);
+    const timer = window.setInterval(refresh, 3000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      unsubscribe();
+    };
   }, [job?.id, job?.status]);
 
   if (!isOpen) return null;

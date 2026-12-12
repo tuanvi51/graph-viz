@@ -88,6 +88,7 @@ export const floydWarshallAlgorithm = {
     // Ma trận BigInt trung gian (null = +∞)
     const distBig = Array.from({ length: n + 1 }, () => new Array(n + 1).fill(null));
     const nextVertex = Array.from({ length: n + 1 }, () => new Int32Array(n + 1));
+    const ambiguous = Array.from({ length: n + 1 }, () => new Uint8Array(n + 1));
     const nextEdgeId = Array.from({ length: n + 1 }, () => new Array(n + 1).fill(null));
 
     for (let i = 1; i <= n; i++) {
@@ -161,10 +162,14 @@ export const floydWarshallAlgorithm = {
           if (dkj === null) continue;
 
           const cand = dik + dkj;
+          if (cand === distBig[i][j] && k !== i && k !== j) {
+            ambiguous[i][j] = 1;
+          }
           if (distBig[i][j] === null || cand < distBig[i][j]) {
             const oldStr = formatWeightUnits(distBig[i][j]);
             const newStr = formatWeightUnits(cand);
             distBig[i][j] = cand;
+            ambiguous[i][j] = ambiguous[i][k] || ambiguous[k][j];
             nextVertex[i][j] = nextVertex[i][k];
             nextEdgeId[i][j] = nextEdgeId[i][k];
 
@@ -262,6 +267,7 @@ export const floydWarshallAlgorithm = {
       n,
       cellStatus,
       distUnits,
+      ambiguous: ambiguous.map(row => Array.from(row)),
       nextVertex: nextVertex.map((row) => Array.from(row)),
       nextEdgeId,
     };

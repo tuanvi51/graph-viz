@@ -264,7 +264,6 @@ await writeFile(
         zod: '^3.24.2',
       },
       devDependencies: {
-        '@types/bcryptjs': '^2.4.6',
         '@types/cookie-parser': '^1.4.8',
         '@types/cors': '^2.8.17',
         '@types/express': '^5.0.1',
@@ -407,9 +406,41 @@ await writeFile(
 await cp(path.join(rootDir, 'docker-compose.yml'), path.join(outDir, 'docker-compose.yml'));
 await cp(path.join(rootDir, '.env.example'), path.join(outDir, '.env.example'));
 await cp(path.join(rootDir, '.gitignore'), path.join(outDir, '.gitignore'));
-await cp(
-  path.join(rootDir, '.github/workflows/ci.yml'),
-  path.join(outDir, '.github/workflows/ci.yml')
+await mkdir(path.join(outDir, 'apps/api/tests'), { recursive: true });
+await writeFile(path.join(outDir, 'apps/api/tests/health.test.ts'),
+  `import express from 'express';
+import request from 'supertest';
+import type { PrismaClient } from '@prisma/client';
+import { expect, it, vi } from 'vitest';
+import { createHealthRouter } from '../src/modules/health/health.routes.js';
+
+it('reports database health', async () => {
+  const db = { $queryRaw: vi.fn().mockResolvedValue([{ ok: 1 }]) };
+  const app = express().use('/health', createHealthRouter(db as unknown as PrismaClient));
+  const response = await request(app).get('/health');
+  expect(response.status).toBe(200);
+  expect(response.body.data.database).toBe('up');
+  expect(db.$queryRaw).toHaveBeenCalledOnce();
+});
+`
+);
+await writeFile(path.join(outDir, '.github/workflows/ci.yml'),
+  `name: Starter CI
+on: [push, pull_request]
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install
+      - run: npm --workspace=@starter/api run prisma:generate
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm test
+`
 );
 
 console.log(`Đã xuất Starter Base sạch (không chứa domain đồ thị) tại: ${outDir}`);

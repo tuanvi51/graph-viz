@@ -67,6 +67,7 @@ export class JobsRepository {
     };
     verifyArtifactExists: (storageKey: string) => Promise<boolean>;
     isQueueFull: () => boolean | Promise<boolean>;
+    maxQueueDepth: number;
     serializeJobDto: (job: ComputationJobWithRelations) => unknown;
   }): Promise<SubmitJobAtomicResult> {
     return this.prisma.$transaction(async (tx) => {
@@ -259,7 +260,11 @@ export class JobsRepository {
         return { kind: 'CACHE_HIT', job };
       }
 
-      if (await params.isQueueFull()) {
+      // Reserve capacity in PostgreSQL, including jobs not yet published to Redis.
+      // All submitters use the same lock; the per-user lock alone cannot do this.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(48291, 1)`;
+      const pendingCount = await tx.computationJob.count({ where: { status: 'PENDING' } });
+      if (pendingCount >= params.maxQueueDepth || await params.isQueueFull()) {
         throw new AppError(
           503,
           ERROR_CODES.QUEUE_FULL,

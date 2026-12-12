@@ -472,7 +472,7 @@ export class GraphSvgController {
         'text-anchor': 'middle',
         'dominant-baseline': 'central',
       });
-      label.textContent = String(v);
+      label.textContent = String(this.graph.displayLabels?.[v] ?? v);
 
       // Ký hiệu cảnh báo (!) cho trạng thái chu trình âm / xung đột (không dùng màu làm dấu hiệu duy nhất)
       const warnBadge = svgEl('text', {

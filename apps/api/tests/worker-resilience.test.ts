@@ -1,5 +1,5 @@
 import request from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestContext, type TestContext } from './helpers/testApp.js';
 
 /**
@@ -101,6 +101,22 @@ describe('Worker Resilience (Timeout, Cancel, Health Responsiveness, Startup Rec
       fastGraphId: fastRes.body.data.graph.id as string,
     };
   }
+
+  it('releases a claimed job when remote input loading fails before worker startup', async () => {
+    const { token, fastGraphId } = await setupUserAndGraphs('read-failure@example.com');
+    Object.defineProperty(ctx.storage, 'resolveLocalPath', { value: undefined, configurable: true });
+    const read = vi.spyOn(ctx.storage, 'getText').mockRejectedValueOnce(new Error('storage offline'));
+    try {
+      const submitted = await request(ctx.app).post('/api/v1/jobs').set('Authorization', `Bearer ${token}`)
+        .send({ graphId: fastGraphId, algorithmId: 'bfs', params: { source: 1 } });
+      const failed = await waitForStatus(ctx.app, token, submitted.body.data.job.id, status => status === 'FAILED');
+      expect(failed.errorCode).toBe('WORKER_START_FAILED');
+      expect(ctx.queue.getStats().activeWorkers).toBe(0);
+    } finally {
+      Reflect.deleteProperty(ctx.storage, 'resolveLocalPath');
+      read.mockRestore();
+    }
+  });
 
   it('keeps /health responsive during heavy worker execution, enforces TIMEOUT, and frees worker slot', async () => {
     const { token, slowGraphId, fastGraphId } = await setupUserAndGraphs('timeout@example.com');
@@ -341,6 +357,14 @@ describe('Worker Resilience (Timeout, Cancel, Health Responsiveness, Startup Rec
         .set('Authorization', `Bearer ${tokenB}`)
         .send({ title: 'Coal B', rawInput: raw16, directed: false, weighted: false });
 
+      const writing = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const putText = coalCtx.storage.putText.bind(coalCtx.storage);
+      vi.spyOn(coalCtx.storage, 'putText').mockImplementation(async (key, content) => {
+        writing.resolve();
+        await release.promise;
+        return putText(key, content);
+      });
       const [resA, resB] = await Promise.all([
         request(coalCtx.app)
           .post('/api/v1/jobs')
@@ -357,14 +381,14 @@ describe('Worker Resilience (Timeout, Cancel, Health Responsiveness, Startup Rec
       const jobIdA = resA.body.data.job.id as string;
       const jobIdB = resB.body.data.job.id as string;
 
-      // Wait until RUNNING
-      await waitForStatus(coalCtx.app, tokenA, jobIdA, (s) => s !== 'PENDING');
-
-      // User A cancels (or if fast graph already finished, test still validates B completed cleanly!)
+      const statuses: string[] = [];
+      const off = coalCtx.queue.subscribeJobEvents(jobIdA, ev => statuses.push(ev.status));
+      await writing.promise;
       const cancelA = await request(coalCtx.app)
         .post(`/api/v1/jobs/${jobIdA}/cancel`)
         .set('Authorization', `Bearer ${tokenA}`);
-      expect([200, 409]).toContain(cancelA.status);
+      release.resolve();
+      expect(cancelA.status).toBe(200);
 
       // User B MUST always reach COMPLETED!
       const finalB = await waitForStatus(
@@ -374,6 +398,8 @@ describe('Worker Resilience (Timeout, Cancel, Health Responsiveness, Startup Rec
         (s) => s === 'COMPLETED'
       );
       expect(finalB.status).toBe('COMPLETED');
+      off();
+      expect(statuses.at(-1)).toBe('CANCELLED');
       expect(['NO_SOLUTION', 'LIMIT_REACHED']).toContain(finalB.summaryJson.status);
     } finally {
       await coalCtx.cleanup();

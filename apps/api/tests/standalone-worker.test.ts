@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import request from 'supertest';
-import { Queue } from 'bullmq';
+import { Queue, QueueEvents } from 'bullmq';
 import { Redis } from 'ioredis';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
@@ -18,6 +18,10 @@ describe.skipIf(!process.env.TEST_REDIS_URL)('Standalone worker persistence fail
   let queue: BullMqJobQueue;
   let inspector: Queue;
   let worker: ChildProcess;
+  let secondWorker: ChildProcess;
+  let queueEvents: QueueEvents;
+  const computing = new Set<string>();
+  const workerApplication = `prj1_worker_test_${process.pid}`;
   let workerLog = '';
 
   async function until<T>(read: () => Promise<T>, predicate: (value: T) => boolean) {
@@ -42,8 +46,10 @@ describe.skipIf(!process.env.TEST_REDIS_URL)('Standalone worker persistence fail
     }
     ctx = createTestContext();
     await ctx.resetDb();
+    const workerUrl = new URL(process.env.DATABASE_URL!);
+    workerUrl.searchParams.set('application_name', workerApplication);
     const rawEnv = {
-      ...process.env, DATABASE_URL: process.env.DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent',
+      ...process.env, DATABASE_URL: workerUrl.href, NODE_ENV: 'test', LOG_LEVEL: 'silent',
       JWT_ACCESS_SECRET: 'test-access-secret-key-at-least-32-characters', RATE_LIMIT_ENABLED: 'false',
       QUEUE_DRIVER: 'bullmq', REDIS_URL: redisUrl, WORKER_CONCURRENCY: '1',
       STORAGE_DRIVER: 'local', STORAGE_DIR: ctx.storageDir,
@@ -59,16 +65,26 @@ describe.skipIf(!process.env.TEST_REDIS_URL)('Standalone worker persistence fail
     });
     worker.stdout?.on('data', chunk => { workerLog = (workerLog + chunk).slice(-4096); });
     worker.stderr?.on('data', chunk => { workerLog = (workerLog + chunk).slice(-4096); });
-    await until(() => inspector.getWorkers(), workers => workers.length > 0);
+    secondWorker = spawn(process.execPath, ['--import', 'tsx', workerFile], {
+      cwd: path.dirname(workerFile), env: rawEnv, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    secondWorker.stderr?.on('data', chunk => { workerLog = (workerLog + chunk).slice(-4096); });
+    queueEvents = new QueueEvents('graph-jobs', { connection: { url: redisUrl, maxRetriesPerRequest: null } });
+    queueEvents.on('progress', ({ jobId, data }) => { if (data.stage === 'COMPUTING') computing.add(jobId); });
+    await queueEvents.waitUntilReady();
+    await until(() => inspector.getWorkers(), workers => workers.length === 2);
   });
 
   afterAll(async () => {
-    if (worker && worker.exitCode === null && worker.signalCode === null) {
-      const exited = new Promise(resolve => worker.once('exit', resolve));
-      worker.kill('SIGTERM');
-      await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 2000))]);
-      if (worker.exitCode === null && worker.signalCode === null) worker.kill('SIGKILL');
+    for (const child of [worker, secondWorker]) {
+      if (child && child.exitCode === null && child.signalCode === null) {
+        const exited = new Promise(resolve => child.once('exit', resolve));
+        child.kill('SIGTERM');
+        await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 2000))]);
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      }
     }
+    await queueEvents?.close();
     await queue?.shutdown();
     await inspector?.close();
     await ctx?.cleanup();
@@ -110,5 +126,114 @@ describe.skipIf(!process.env.TEST_REDIS_URL)('Standalone worker persistence fail
     const download = await request(app).get(`/api/v1/jobs/${complete.id}/download?format=csv`).set('Authorization', auth);
     expect(download.status).toBe(200);
     expect(download.text).toContain('edge,"1","2",1');
+    // A cache row alone is insufficient: deleted artifacts must be recomputed.
+    await unlink(path.join(ctx.storageDir, complete.outputStorageKey!));
+    const regenerated = await request(app).post('/api/v1/jobs').set('Authorization', auth).send(payload);
+    expect(regenerated.status).toBe(202);
+    const regeneratedJob = await until(
+      () => ctx.prisma.computationJob.findUniqueOrThrow({ where: { id: regenerated.body.data.job.id } }),
+      job => !['PENDING', 'RUNNING'].includes(job.status)
+    );
+    expect(regeneratedJob.status).toBe('COMPLETED');
+    expect(regeneratedJob.outputStorageKey).toBe(`jobs/${regeneratedJob.id}.json`);
+  });
+
+  async function pairedJobs(cacheScope: 'SHARED' | 'PRIVATE', suffix: string) {
+    await until(() => inspector.getJobCounts('active', 'waiting'), counts => counts.active === 0 && counts.waiting === 0);
+    await ctx.prisma.computationCache.updateMany({ data: { expiresAt: new Date(0) } });
+    await inspector.pause();
+    computing.clear();
+    const edges: string[] = [];
+    for (const offset of [0, 9]) {
+      for (let u = 1; u <= 9; u++) for (let v = u + 1; v <= 9; v++) edges.push(`${u + offset} ${v + offset}`);
+    }
+    edges.push('9 10');
+    const rawInput = `18 ${edges.length}\n${edges.join('\n')}`;
+    const users = [];
+    for (const user of ['a', 'b']) {
+      const registered = await request(app).post('/api/v1/auth/register').send({
+        email: `${suffix}-${user}@example.com`, password: 'password123', name: 'Coalescing fixture',
+      });
+      expect(registered.status).toBe(201);
+      const auth = `Bearer ${registered.body.data.accessToken}`;
+      const saved = await request(app).post('/api/v1/graphs').set('Authorization', auth).send({
+        title: 'Same computation', rawInput, directed: false, weighted: false,
+      });
+      expect(saved.status).toBe(201);
+      const submitted = await request(app).post('/api/v1/jobs').set('Authorization', auth).send({
+        graphId: saved.body.data.graph.id, algorithmId: 'hamilton', params: { source: 1 }, cacheScope,
+      });
+      expect(submitted.status).toBe(202);
+      users.push({ auth, id: submitted.body.data.job.id as string });
+    }
+    await inspector.resume();
+    return users;
+  }
+
+  it('executes a shared key once across two processes and preserves the other waiter when the leader cancels', async () => {
+    const users = await pairedJobs('SHARED', 'shared');
+    const jobs = await until(
+      () => ctx.prisma.computationJob.findMany({ where: { id: { in: users.map(user => user.id) } } }),
+      rows => rows.some(row => row.status === 'RUNNING')
+    );
+    expect(jobs.filter(job => job.status === 'RUNNING')).toHaveLength(1);
+    const leader = users.find(user => jobs.find(job => job.id === user.id)?.status === 'RUNNING')!;
+    const waiter = users.find(user => user !== leader)!;
+    const cancelled = await request(app).post(`/api/v1/jobs/${leader.id}/cancel`).set('Authorization', leader.auth);
+    expect(cancelled.status).toBe(200);
+    const complete = await until(
+      () => ctx.prisma.computationJob.findUniqueOrThrow({ where: { id: waiter.id } }),
+      job => !['PENDING', 'RUNNING'].includes(job.status)
+    );
+    expect(complete.status).toBe('COMPLETED');
+    expect(complete.outputStorageKey).toBe(`jobs/${leader.id}.json`);
+    expect((await ctx.prisma.computationJob.findUniqueOrThrow({ where: { id: leader.id } })).status).toBe('CANCELLED');
+    await until(() => inspector.getJobCounts('active', 'waiting'), counts => counts.active === 0 && counts.waiting === 0);
+    expect([...computing]).toEqual([leader.id]);
+  });
+
+  it('keeps a single shared computation after a worker database connection is dropped', async () => {
+    const users = await pairedJobs('SHARED', 'connection-loss');
+    await until(async () => computing.size, size => size === 1);
+    const disconnected = await ctx.prisma.$queryRaw<{ stopped: boolean }[]>`
+      SELECT pg_terminate_backend(pid) AS stopped FROM pg_stat_activity
+      WHERE datname = current_database() AND application_name = ${workerApplication}
+        AND state IN ('idle', 'idle in transaction')`;
+    expect(disconnected.some(row => row.stopped)).toBe(true);
+    const rows = await until(
+      () => ctx.prisma.computationJob.findMany({ where: { id: { in: users.map(user => user.id) } } }),
+      rows => rows.every(row => row.status === 'COMPLETED')
+    );
+    await until(() => inspector.getJobCounts('active', 'waiting'), counts => counts.active === 0 && counts.waiting === 0);
+    expect(computing.size).toBe(1);
+    expect(new Set(rows.map(row => row.outputStorageKey)).size).toBe(1);
+  });
+
+  it('keeps PRIVATE executions isolated across users on two processes', async () => {
+    const users = await pairedJobs('PRIVATE', 'private');
+    const jobs = await until(
+      () => ctx.prisma.computationJob.findMany({ where: { id: { in: users.map(user => user.id) } } }),
+      rows => rows.every(row => row.status === 'COMPLETED')
+    );
+    expect(new Set(jobs.map(job => job.outputStorageKey)).size).toBe(2);
+    expect(new Set(jobs.map(job => job.cacheId)).size).toBe(2);
+    expect(computing.size).toBe(2);
+  });
+
+  it('stops the shared execution after every waiter cancels', async () => {
+    const users = await pairedJobs('SHARED', 'cancel-all');
+    const jobs = await until(
+      () => ctx.prisma.computationJob.findMany({ where: { id: { in: users.map(user => user.id) } } }),
+      rows => rows.some(row => row.status === 'RUNNING')
+    );
+    expect(jobs.filter(job => job.status === 'RUNNING')).toHaveLength(1);
+    for (const user of users) {
+      const cancelled = await request(app).post(`/api/v1/jobs/${user.id}/cancel`).set('Authorization', user.auth);
+      expect(cancelled.status).toBe(200);
+    }
+    await until(() => inspector.getJobCounts('active', 'waiting'), counts => counts.active === 0 && counts.waiting === 0);
+    const cancelled = await ctx.prisma.computationJob.findMany({ where: { id: { in: users.map(user => user.id) } } });
+    expect(cancelled.map(job => job.status)).toEqual(['CANCELLED', 'CANCELLED']);
+    expect(cancelled.every(job => job.outputStorageKey === null)).toBe(true);
   });
 });

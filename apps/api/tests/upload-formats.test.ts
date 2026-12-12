@@ -70,6 +70,9 @@ describe('V2: Streaming Upload, Hygiene, Formats, Label Snapshots, CSR Preview, 
     const graph = uploadRes.body.data.graph;
     expect(graph.inputFormat).toBe('CSV');
     expect(graph.vertexCount).toBe(3);
+    const detail = await request(ctx.app).get(`/api/v1/graphs/${graph.id}`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(detail.body.data.graph.displayLabels).toEqual({ 1: 'DN', 2: 'HCM', 3: 'HN' });
 
     // Check /auth/me includes quota stats
     const meRes = await request(ctx.app)
@@ -159,6 +162,28 @@ describe('V2: Streaming Upload, Hygiene, Formats, Label Snapshots, CSR Preview, 
     } finally {
       await smallCtx.cleanup();
     }
+  });
+
+  it('preserves preview labels through history, a shared cache hit, and idempotent replay', async () => {
+    const token = await register('label-history@example.com', 'Label History');
+    const auth = `Bearer ${token}`;
+    const city = (i: number) => `city${String(i).padStart(3, '0')}`;
+    const csv = ['from,to', ...Array.from({ length: 200 }, (_, i) => `${city(i + 1)},${city(i + 2)}`)].join('\n');
+    const up = await request(ctx.app).post('/api/v1/graphs/upload').set('Authorization', auth)
+      .field('directed', 'true').field('weighted', 'false').attach('file', Buffer.from(csv), 'cities.csv');
+    const payload = { graphId: up.body.data.graph.id, algorithmId: 'bfs', params: { source: 198, target: 201 } };
+    const submit = () => request(ctx.app).post('/api/v1/jobs').set('Authorization', auth);
+    const queued = await submit().send(payload);
+    const done = await waitForTerminal(ctx.app, token, queued.body.data.job.id);
+    const expected = { 1: city(198), 2: city(199), 3: city(200), 4: city(201) };
+    expect(done.previewSubgraph.displayLabels).toEqual(expected);
+    const history = await request(ctx.app).get('/api/v1/jobs').set('Authorization', auth);
+    expect(history.body.data.jobs[0].previewSubgraph.displayLabels).toEqual(expected);
+    const cached = await submit().set('Idempotency-Key', 'city-preview').send(payload);
+    const replay = await submit().set('Idempotency-Key', 'city-preview').send(payload);
+    expect(cached.status).toBe(200);
+    expect(cached.body.data.job.previewSubgraph.displayLabels).toEqual(expected);
+    expect(replay.body.data).toEqual(cached.body.data);
   });
 
   it('computes >2000 vertex graph via compact CSR and attaches <=200 vertex previewSubgraph', async () => {

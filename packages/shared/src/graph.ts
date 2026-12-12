@@ -39,5 +39,6 @@ export interface UserGraphSummaryDto {
 
 export interface UserGraphDetailDto extends UserGraphSummaryDto {
   rawInput: string | null;
+  displayLabels?: Record<number, string>;
   metadata: Record<string, unknown> | null;
 }

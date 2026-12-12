@@ -163,7 +163,7 @@ describe('buildCacheKey', () => {
       requestedAlgorithmId: 'dijkstra',
       graphMeta: posWeighted,
       params: { source: 1, target: 3 },
-      algoVersions: { dijkstra: 2 },
+      algoVersions: { dijkstra: kDij.algoVersion + 1 },
     });
     expect(bumped.cacheKey).not.toBe(kDij.cacheKey);
   });

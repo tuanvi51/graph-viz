@@ -1,6 +1,12 @@
 import {it,expect} from 'vitest';
 import {parseGraphInput} from '@prj/graph-core/graphParser';
+import {generateSampleGraph} from '@prj/graph-core/generator';
 import {formatNormalizationNotice} from '../src/config/vi.js';
+it('parses a generated negative DAG even when weighted was initially disabled', () => {
+  const sample = generateSampleGraph({ type: 'negative_weight_dag', weighted: false, n: 12 });
+  expect(sample.weighted).toBe(true);
+  expect(parseGraphInput(sample.rawInput, sample).ok).toBe(true);
+});
 it('gộp cạnh trùng và bỏ khuyên với thông báo chung',()=>{
  const r=parseGraphInput('3 6\n1 2 5\n2 1 5\n1 2 5\n2 2 0\n1 2 8\n2 3 1',{weighted:true});
  expect(r.graph.edges).toHaveLength(3);

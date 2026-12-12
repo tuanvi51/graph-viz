@@ -245,7 +245,11 @@ export class JobsService {
           if (rawFw.result) {
             const fwPair = reconstructFloydPath(rawFw.result, effectiveSource, target);
             const fwEdgeCount = rawFw.result.edgeCountAfterDedup as number | undefined;
-            if (fwPair.status === 'FOUND') {
+            const matrix = rawFw.result.matrix as {
+              ambiguous?: number[][];
+              distUnits: (number | null)[][];
+            };
+            if (fwPair.status === 'FOUND' && matrix?.ambiguous?.[effectiveSource]?.[target] === 0) {
               derivedResult = {
                 status: 'FOUND',
                 algorithmId: resolvedAlgorithmId,
@@ -253,6 +257,7 @@ export class JobsService {
                 edgeCountAfterDedup: fwEdgeCount,
                 pathVertices: fwPair.pathVertices,
                 pathEdgeIds: fwPair.pathEdgeIds,
+                totalWeightUnits: matrix.distUnits[effectiveSource][target],
                 totalWeightLabel: fwPair.costLabel,
                 summaryKey: resolvedAlgorithmId === 'bellman_ford' ? 'bf.summary_path' : 'dijkstra.summary_path',
                 summaryParams: {
@@ -375,6 +380,7 @@ export class JobsService {
             }
           : undefined,
         verifyArtifactExists: (storageKey) => this.storage.exists(storageKey),
+        maxQueueDepth: this.queue.getStats().maxQueueDepth,
         isQueueFull: () => {
           if (this.queue.isQueueFull) {
             return this.queue.isQueueFull();
@@ -400,9 +406,12 @@ export class JobsService {
     }
 
     if (outcome.kind === 'IDEMPOTENT_REPLAY') {
+      const body = outcome.responseBody as { job: JobDto };
       return {
         statusCode: outcome.statusCode,
-        body: outcome.responseBody,
+        body: { ...body, job: { ...body.job, previewSubgraph: await this.applyLabelsToPreview(
+          body.job.previewSubgraph, userGraph.labelMapStorageKey
+        ) } },
       };
     }
 
@@ -431,7 +440,7 @@ export class JobsService {
   ): Promise<{ items: JobDto[]; nextCursor: string | null }> {
     const res = await this.repo.listJobs(userId, query);
     return {
-      items: res.items.map(toJobDto),
+      items: await Promise.all(res.items.map(job => this.labeledDto(job))),
       nextCursor: res.nextCursor,
     };
   }
@@ -444,6 +453,10 @@ export class JobsService {
     if (job.userId !== userId) {
       throw new AppError(403, ERROR_CODES.FORBIDDEN, 'Bạn không có quyền truy cập tác vụ này');
     }
+    return this.labeledDto(job);
+  }
+
+  private async labeledDto(job: ComputationJobWithRelations): Promise<JobDto> {
     const dto = toJobDto(job);
     dto.previewSubgraph = await this.applyLabelsToPreview(
       dto.previewSubgraph,
@@ -477,7 +490,7 @@ export class JobsService {
     if (!updated) {
       throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Không tìm thấy tác vụ');
     }
-    return toJobDto(updated);
+    return this.labeledDto(updated);
   }
 
   async getDownloadPayload(
@@ -636,29 +649,28 @@ export class JobsService {
     userId: string,
     jobId: string,
     onEvent: (ev: JobProgressEvent) => void
-  ): Promise<{ initial: JobProgressEvent; unsubscribe: () => void }> {
-    const job = await this.repo.findJobById(jobId);
-    if (!job) {
-      throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Không tìm thấy tác vụ');
+  ): Promise<{ initial: JobProgressEvent; unsubscribe: () => void; start: () => void }> {
+    let ready = false;
+    let buffered: JobProgressEvent | undefined;
+    const unsubscribe = this.queue.subscribeJobEvents?.(jobId, ev => {
+      if (ready) onEvent(ev);
+      else buffered = ev;
+    }) ?? (() => {});
+    try {
+      const job = await this.repo.findJobById(jobId);
+      if (!job) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Không tìm thấy tác vụ');
+      if (job.userId !== userId) throw new AppError(403, ERROR_CODES.FORBIDDEN, 'Bạn không có quyền theo dõi tác vụ này');
+      const initial = {
+        jobId, status: job.status, stage: this.queue.getJobStage?.(jobId) ?? job.status,
+        errorCode: job.errorCode, errorMessage: job.errorMessage,
+      };
+      return { initial, unsubscribe, start() {
+        ready = true;
+        if (buffered) onEvent(buffered);
+      } };
+    } catch (err) {
+      unsubscribe();
+      throw err;
     }
-    if (job.userId !== userId) {
-      throw new AppError(403, ERROR_CODES.FORBIDDEN, 'Bạn không có quyền theo dõi tác vụ này');
-    }
-
-    const stage = this.queue.getJobStage?.(jobId) ?? job.status;
-    const initial: JobProgressEvent = {
-      jobId: job.id,
-      status: job.status,
-      stage,
-      errorCode: job.errorCode,
-      errorMessage: job.errorMessage,
-    };
-
-    const unsubscribe =
-      job.status === 'PENDING' || job.status === 'RUNNING'
-        ? (this.queue.subscribeJobEvents?.(jobId, onEvent) ?? (() => {}))
-        : () => {};
-
-    return { initial, unsubscribe };
   }
 }

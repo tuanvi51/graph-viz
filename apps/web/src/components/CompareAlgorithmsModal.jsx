@@ -1,39 +1,33 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ALGORITHM_REGISTRY } from '@prj/graph-core/algorithms';
-import { canonicalizeGraph } from '@prj/graph-core/canonicalizer';
+import { ComparisonClient } from '../engine/comparisonClient.js';
 import { VI, formatMessage } from '../config/vi.js';
-
-function runAlgoFastSync(algoId, canonGraph, params) {
-  const algo = ALGORITHM_REGISTRY[algoId];
-  if (!algo) return { status: 'ERROR', computeMs: 0 };
-  const val = algo.validate ? algo.validate(canonGraph, params) : { ok: true };
-  if (!val.ok) {
-    return {
-      status: 'NOT_APPLICABLE',
-      summaryKey: val.reasonKey,
-      summaryParams: val.reasonParams,
-      complexity: algo.complexity,
-      computeMs: 0,
-    };
-  }
-  const start = performance.now();
-  const it = algo.run(canonGraph, params, { recordSteps: false });
-  let res;
-  while (true) {
-    const step = it.next();
-    if (step.done) {
-      res = step.value;
-      break;
-    }
-  }
-  const computeMs = Number((performance.now() - start).toFixed(2));
-  return { ...res, computeMs };
-}
 
 export default function CompareAlgorithmsModal({ isOpen, onClose, graph, params }) {
   const [algoA, setAlgoA] = useState('dijkstra');
   const [algoB, setAlgoB] = useState('bellman_ford');
   const [comparison, setComparison] = useState(null);
+  const [running, setRunning] = useState(false);
+  const [error, setError] = useState('');
+  const clientRef = useRef(null);
+  const runRef = useRef(0);
+
+  useEffect(() => {
+    setComparison(null);
+    setError('');
+    setRunning(false);
+    return () => {
+      runRef.current += 1;
+      clientRef.current?.cancel();
+      clientRef.current = null;
+    };
+  }, [isOpen, graph, params]);
+
+  const handleCancel = () => {
+    runRef.current += 1;
+    clientRef.current?.cancel();
+    setRunning(false);
+  };
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -46,12 +40,21 @@ export default function CompareAlgorithmsModal({ isOpen, onClose, graph, params 
 
   if (!isOpen) return null;
 
-  const handleCompare = () => {
+  const handleCompare = async () => {
     if (!graph) return;
-    const canon = canonicalizeGraph(graph);
-    const resA = runAlgoFastSync(algoA, canon, params);
-    const resB = runAlgoFastSync(algoB, canon, params);
-    setComparison({ resA, resB, algoA, algoB });
+    const runId = ++runRef.current;
+    setRunning(true);
+    setComparison(null);
+    setError('');
+    clientRef.current ??= new ComparisonClient();
+    try {
+      const next = await clientRef.current.run({ graph, params, algoA, algoB });
+      if (runId === runRef.current) setComparison(next);
+    } catch (err) {
+      if (runId === runRef.current && err.name !== 'AbortError') setError(err.message);
+    } finally {
+      if (runId === runRef.current) setRunning(false);
+    }
   };
 
   const renderCard = (algoId, res) => {
@@ -109,7 +112,7 @@ export default function CompareAlgorithmsModal({ isOpen, onClose, graph, params 
         <div className="row-2" style={{ marginBottom: 10 }}>
           <label style={{ fontSize: '0.84rem' }}>
             Thuật toán A
-            <select value={algoA} onChange={(e) => setAlgoA(e.target.value)}>
+            <select disabled={running} value={algoA} onChange={(e) => { setAlgoA(e.target.value); setComparison(null); }}>
               {Object.keys(ALGORITHM_REGISTRY).map((id) => (
                 <option key={id} value={id}>
                   {VI.algorithms[id] || id}
@@ -119,7 +122,7 @@ export default function CompareAlgorithmsModal({ isOpen, onClose, graph, params 
           </label>
           <label style={{ fontSize: '0.84rem' }}>
             Thuật toán B
-            <select value={algoB} onChange={(e) => setAlgoB(e.target.value)}>
+            <select disabled={running} value={algoB} onChange={(e) => { setAlgoB(e.target.value); setComparison(null); }}>
               {Object.keys(ALGORITHM_REGISTRY).map((id) => (
                 <option key={id} value={id}>
                   {VI.algorithms[id] || id}
@@ -129,9 +132,12 @@ export default function CompareAlgorithmsModal({ isOpen, onClose, graph, params 
           </label>
         </div>
 
-        <button type="button" className="primary" onClick={handleCompare} disabled={!graph}>
-          Chạy so sánh ngay
+        <button type="button" className="primary" onClick={handleCompare} disabled={!graph || running}>
+          {running ? 'Đang so sánh…' : 'Chạy so sánh ngay'}
         </button>
+        {running && <button type="button" onClick={handleCancel}>Hủy so sánh</button>}
+        {running && <p role="status">Đang chạy hai thuật toán trên cùng đồ thị…</p>}
+        {error && <p role="alert">{error}</p>}
 
         {comparison && (
           <div className="row-wrap" style={{ marginTop: 12, alignItems: 'stretch' }}>

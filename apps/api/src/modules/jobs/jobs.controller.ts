@@ -65,7 +65,7 @@ export class JobsController {
       res.write(`event: progress\ndata: ${JSON.stringify(payload)}\n\n`);
     };
 
-    const { initial, unsubscribe } = await this.jobsService.subscribeJobProgress(
+    const { initial, unsubscribe, start } = await this.jobsService.subscribeJobProgress(
       req.user!.id,
       id,
       (ev) => {
@@ -78,6 +78,7 @@ export class JobsController {
       }
     );
 
+    if (res.destroyed) { unsubscribe(); return; }
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
@@ -96,10 +97,11 @@ export class JobsController {
       if (!closed) res.write(': ping\n\n');
     }, 15_000);
 
-    req.on('close', () => {
+    res.on('close', () => {
       closed = true;
       clearInterval(keepAlive);
       unsubscribe();
     });
+    start();
   };
 }

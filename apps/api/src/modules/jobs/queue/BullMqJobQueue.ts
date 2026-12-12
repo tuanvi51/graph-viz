@@ -50,6 +50,8 @@ export class BullMqJobQueue implements JobQueue {
   private readonly queueEvents: BullMqEventsLike;
   private readonly pub: RedisPubLike;
   private readonly events = new EventEmitter();
+  private readonly retryTimers = new Map<string, NodeJS.Timeout>();
+  private stopping = false;
   private cachedStats: QueueStats;
 
   constructor(options: BullMqJobQueueOptions) {
@@ -76,22 +78,14 @@ export class BullMqJobQueue implements JobQueue {
     this.queueEvents.on('progress', (...args: unknown[]) => {
       const payload = args[0] as { jobId?: string; data?: { stage?: string } } | undefined;
       if (payload?.jobId && payload.data?.stage) {
-        this.events.emit(`job:${payload.jobId}`, {
-          jobId: payload.jobId,
-          status: 'RUNNING',
-          stage: payload.data.stage,
-        } satisfies JobProgressEvent);
+        void this.emitPersistedStatus(payload.jobId, payload.data.stage);
       }
     });
 
     this.queueEvents.on('completed', (...args: unknown[]) => {
       const payload = args[0] as { jobId?: string } | undefined;
       if (payload?.jobId) {
-        this.events.emit(`job:${payload.jobId}`, {
-          jobId: payload.jobId,
-          status: 'COMPLETED',
-          stage: 'COMPLETED',
-        } satisfies JobProgressEvent);
+        void this.emitPersistedStatus(payload.jobId);
       }
       void this.refreshStats().catch(() => {});
     });
@@ -115,14 +109,8 @@ export class BullMqJobQueue implements JobQueue {
               completedAt: new Date(),
             },
           })
-          .catch(() => {});
-        this.events.emit(`job:${failedJobId}`, {
-          jobId: failedJobId,
-          status: 'FAILED',
-          stage: 'FAILED',
-          errorCode: 'WORKER_CRASHED',
-          errorMessage: failedReason,
-        } satisfies JobProgressEvent);
+          .then(() => this.emitPersistedStatus(failedJobId))
+          .catch((err) => this.logger.error({ err, jobId: failedJobId }, 'Could not persist queue failure'));
       }
       void this.refreshStats().catch(() => {});
     });
@@ -130,6 +118,25 @@ export class BullMqJobQueue implements JobQueue {
 
   getStats(): QueueStats {
     return this.cachedStats;
+  }
+
+  private async emitPersistedStatus(jobId: string, stage?: string): Promise<void> {
+    try {
+      const job = await this.prisma.computationJob.findUnique({
+        where: { id: jobId },
+        select: { status: true, errorCode: true, errorMessage: true },
+      });
+      if (!job) return;
+      this.events.emit(`job:${jobId}`, {
+        jobId,
+        status: job.status,
+        stage: job.status === 'RUNNING' ? (stage ?? 'RUNNING') : job.status,
+        errorCode: job.errorCode,
+        errorMessage: job.errorMessage,
+      } satisfies JobProgressEvent);
+    } catch (err) {
+      this.logger.error({ err, jobId }, 'Could not read persisted job status');
+    }
   }
 
   async isQueueFull(): Promise<boolean> {
@@ -149,6 +156,7 @@ export class BullMqJobQueue implements JobQueue {
   }
 
   enqueue(jobId: string): void {
+    if (this.stopping) return;
     void this.queue
       .add(
         'compute',
@@ -159,10 +167,27 @@ export class BullMqJobQueue implements JobQueue {
           removeOnFail: true,
         }
       )
-      .then(() => this.refreshStats())
+      .then(() => this.refreshStats().catch(() => {}))
       .catch((err) => {
         this.logger.error({ err, jobId }, 'Failed to enqueue job to BullMQ');
+        this.scheduleRetry(jobId);
       });
+  }
+
+  private scheduleRetry(jobId: string): void {
+    if (this.stopping || this.retryTimers.has(jobId)) return;
+    const timer = setTimeout(async () => {
+      this.retryTimers.delete(jobId);
+      try {
+        const job = await this.prisma.computationJob.findUnique({ where: { id: jobId }, select: { status: true } });
+        if (job?.status === 'PENDING') this.enqueue(jobId);
+      } catch (err) {
+        this.logger.warn({ err, jobId }, 'Could not inspect pending publication');
+        this.scheduleRetry(jobId);
+      }
+    }, 1000);
+    timer.unref();
+    this.retryTimers.set(jobId, timer);
   }
 
   subscribeJobEvents(
@@ -267,6 +292,9 @@ export class BullMqJobQueue implements JobQueue {
   }
 
   async shutdown(): Promise<void> {
+    this.stopping = true;
+    for (const timer of this.retryTimers.values()) clearTimeout(timer);
+    this.retryTimers.clear();
     await Promise.allSettled([
       this.queueEvents.close(),
       this.queue.close(),

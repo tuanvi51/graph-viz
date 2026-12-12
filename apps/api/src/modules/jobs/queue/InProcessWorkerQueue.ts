@@ -358,7 +358,17 @@ export class InProcessWorkerQueue implements JobQueue {
             break;
           }
 
-          await this.launchWorkerForExecution(job, cacheKey);
+          try {
+            await this.launchWorkerForExecution(job, cacheKey);
+          } catch (err) {
+            this.logger.error({ err, jobId: job.id }, 'Could not start compute worker');
+            const failure = await this.prisma.computationJob.updateMany({
+              where: { id: job.id, status: 'RUNNING' },
+              data: { status: 'FAILED', errorCode: 'WORKER_START_FAILED', completedAt: new Date(),
+                errorMessage: 'Không thể khởi động tác vụ tính toán' },
+            });
+            if (failure.count) this.emitJobEvent({ jobId: job.id, status: 'FAILED', stage: 'FAILED', errorCode: 'WORKER_START_FAILED' });
+          }
         }
       } while (this.pumpAgain && !this.stopping);
     } catch (err) {
@@ -531,7 +541,22 @@ export class InProcessWorkerQueue implements JobQueue {
           ? (msg.previewSubgraphJson as Prisma.InputJsonValue)
           : undefined;
 
-        const updatedCount = await this.prisma.$transaction(async (tx) => {
+        const completed = await this.prisma.$transaction(async (tx) => {
+          const res = await tx.computationJob.updateManyAndReturn({
+            select: { id: true },
+            where: { id: { in: waiterIds }, status: 'RUNNING' },
+            data: {
+              status: 'COMPLETED',
+              resolvedAlgorithmId,
+              summaryJson: (msg.summaryJson ?? {}) as Prisma.InputJsonValue,
+              ...(previewValue ? { previewSubgraphJson: previewValue } : {}),
+              outputStorageKey,
+              artifactExpiresAt,
+              completedAt: now,
+            },
+          });
+
+          if (!res.length) return res;
           const cache = await tx.computationCache.upsert({
             where: { cacheKey },
             create: {
@@ -559,35 +584,25 @@ export class InProcessWorkerQueue implements JobQueue {
             },
           });
 
-          const res = await tx.computationJob.updateMany({
-            where: { id: { in: waiterIds }, status: 'RUNNING' },
-            data: {
-              status: 'COMPLETED',
-              resolvedAlgorithmId,
-              cacheId: cache.id,
-              summaryJson: (msg.summaryJson ?? {}) as Prisma.InputJsonValue,
-              ...(previewValue ? { previewSubgraphJson: previewValue } : {}),
-              outputStorageKey,
-              artifactExpiresAt,
-              completedAt: now,
-            },
+          await tx.computationJob.updateMany({
+            where: { id: { in: res.map(row => row.id) } }, data: { cacheId: cache.id },
           });
-
-          return res.count;
+          return res;
         });
 
-        if (updatedCount === 0) {
+        if (completed.length === 0) {
           await this.storage.delete(outputStorageKey);
         } else {
           exec.stage = 'COMPLETED';
-          for (const wid of waiterIds) {
+          for (const { id: wid } of completed) {
             this.emitJobEvent({ jobId: wid, status: 'COMPLETED', stage: 'COMPLETED' });
           }
         }
       } else if (waiterIds.length > 0) {
         const errCode = msg.errorCode || 'WORKER_EXECUTION_ERROR';
         const errMsg = msg.errorMessage || 'Lỗi thực thi thuật toán';
-        await this.prisma.computationJob.updateMany({
+        const changed = await this.prisma.computationJob.updateManyAndReturn({
+          select: { id: true },
           where: { id: { in: waiterIds }, status: 'RUNNING' },
           data: {
             status: 'FAILED',
@@ -596,7 +611,7 @@ export class InProcessWorkerQueue implements JobQueue {
             completedAt: new Date(),
           },
         });
-        for (const wid of waiterIds) {
+        for (const { id: wid } of changed) {
           this.emitJobEvent({
             jobId: wid,
             status: 'FAILED',
@@ -609,7 +624,8 @@ export class InProcessWorkerQueue implements JobQueue {
     } catch (err) {
       this.logger.error({ err, executionId: exec.executionId }, 'Failed to persist worker result');
       if (waiterIds.length > 0) {
-        await this.prisma.computationJob.updateMany({
+        const changed = await this.prisma.computationJob.updateManyAndReturn({
+          select: { id: true },
           where: { id: { in: waiterIds }, status: 'RUNNING' },
           data: {
             status: 'FAILED',
@@ -618,7 +634,7 @@ export class InProcessWorkerQueue implements JobQueue {
             completedAt: new Date(),
           },
         });
-        for (const wid of waiterIds) {
+        for (const { id: wid } of changed) {
           this.emitJobEvent({
             jobId: wid,
             status: 'FAILED',
@@ -647,7 +663,8 @@ export class InProcessWorkerQueue implements JobQueue {
     const waiterIds = Array.from(exec.waiters);
     const errMsg = `Tác vụ vượt quá giới hạn thời gian (${timeoutMs} ms)`;
     if (waiterIds.length > 0) {
-      await this.prisma.computationJob.updateMany({
+      const changed = await this.prisma.computationJob.updateManyAndReturn({
+          select: { id: true },
         where: { id: { in: waiterIds }, status: 'RUNNING' },
         data: {
           status: 'TIMEOUT',
@@ -656,7 +673,7 @@ export class InProcessWorkerQueue implements JobQueue {
           completedAt: new Date(),
         },
       });
-      for (const wid of waiterIds) {
+      for (const { id: wid } of changed) {
         this.emitJobEvent({
           jobId: wid,
           status: 'TIMEOUT',
@@ -678,7 +695,8 @@ export class InProcessWorkerQueue implements JobQueue {
     const waiterIds = Array.from(exec.waiters);
     const errMsg = err.message || 'Worker gặp sự cố bất ngờ';
     if (waiterIds.length > 0) {
-      await this.prisma.computationJob.updateMany({
+      const changed = await this.prisma.computationJob.updateManyAndReturn({
+          select: { id: true },
         where: { id: { in: waiterIds }, status: 'RUNNING' },
         data: {
           status: 'FAILED',
@@ -687,7 +705,7 @@ export class InProcessWorkerQueue implements JobQueue {
           completedAt: new Date(),
         },
       });
-      for (const wid of waiterIds) {
+      for (const { id: wid } of changed) {
         this.emitJobEvent({
           jobId: wid,
           status: 'FAILED',

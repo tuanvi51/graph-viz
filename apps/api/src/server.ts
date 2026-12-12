@@ -4,6 +4,7 @@ import dotenv from 'dotenv';
 import { loadEnv } from './core/config/env.js';
 import { createPrismaClient } from './core/db/prisma.js';
 import { createLogger } from './core/http/logger.js';
+import { drainServer } from './core/http/drainServer.js';
 import { BullMqJobQueue } from './modules/jobs/queue/BullMqJobQueue.js';
 import { InProcessWorkerQueue } from './modules/jobs/queue/InProcessWorkerQueue.js';
 import { LocalDiskStorage } from './core/storage/LocalDiskStorage.js';
@@ -79,10 +80,7 @@ async function shutdown(signal: string): Promise<void> {
   logger.info({ signal }, 'Shutting down API server');
   clearInterval(gcInterval);
 
-  await new Promise<void>((resolve) => {
-    server.close(() => resolve());
-  });
-  await queue.shutdown(5000);
+  await drainServer(server, queue, 5000);
   await prisma.$disconnect();
   process.exit(0);
 }

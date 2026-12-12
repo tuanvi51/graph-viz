@@ -152,6 +152,25 @@ describe('V3: Single-Source Cache, All-Pairs Cache, S3/BullMQ Adapters & Starter
     expect(dijHit.status).toBe(200);
     expect(dijHit.body.data.job.cacheHit).toBe(true);
     expect(dijHit.body.data.job.summaryJson.totalWeightLabel).toBe('7');
+    expect(dijHit.body.data.job.summaryJson.totalWeightUnits).toBe(7000);
+  });
+
+  it('preserves Dijkstra tie-breaking when a Floyd result exists', async () => {
+    const token = await register('tie-path@example.com', 'Tie fixture');
+    const auth = `Bearer ${token}`;
+    const saved = await request(ctx.app).post('/api/v1/graphs').set('Authorization', auth)
+      .send({ title: 'Equal costs', directed: true, weighted: true, rawInput: '5 5\n1 2 2\n2 3 0\n3 4 1\n1 5 1\n5 4 2' });
+    const graphId = saved.body.data.graph.id;
+    const submit = (algorithmId: string, params: object) => request(ctx.app).post('/api/v1/jobs')
+      .set('Authorization', auth).send({ graphId, algorithmId, params });
+    const floyd = await submit('floyd_warshall', {});
+    expect((await waitForTerminal(ctx.app, token, floyd.body.data.job.id)).status).toBe('COMPLETED');
+    const dijkstra = await submit('dijkstra', { source: 1, target: 4 });
+    expect(dijkstra.status).toBe(202);
+    const job = await waitForTerminal(ctx.app, token, dijkstra.body.data.job.id);
+    const artifact = await request(ctx.app).get(`/api/v1/jobs/${job.id}/download?format=json`).set('Authorization', auth);
+    expect(JSON.parse(artifact.text).result.pathVertices).toEqual([1, 5, 4]);
+    expect(job.summaryJson.totalWeightUnits).toBe(3000);
   });
 
   it('validates S3StorageProvider and BullMqJobQueue adapters cleanly with injected mocks', async () => {

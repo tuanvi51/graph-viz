@@ -81,6 +81,7 @@ export default function App() {
   const [savedDrawerOpen, setSavedDrawerOpen] = useState(false);
   const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
   const [largeJobOpen, setLargeJobOpen] = useState(false);
+  const [largeSavedGraph, setLargeSavedGraph] = useState(null);
   const [generatorOpen, setGeneratorOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [sessionNotice, setSessionNotice] = useState('');
@@ -144,16 +145,19 @@ export default function App() {
     setHistoryTruncated(false);
   }, []);
 
-  const applyParsedGraph = async (text, nextDirected, nextWeighted) => {
+  const applyParsedGraph = async (text, nextDirected, nextWeighted, displayLabels = null) => {
     const id=++requestRef.current;
     layoutClientRef.current?.cancel();
     const parsed=parseGraphInput(text,{directed:nextDirected,weighted:nextWeighted,prevGraph:graph});
-    if(!parsed.ok){setParseError(parsed.error);setLayoutPending(false);return;}
+    if(!parsed.ok){setParseError(parsed.error);setLayoutPending(false);return false;}
+    if (displayLabels) parsed.graph.displayLabels = { ...displayLabels };
     setLayoutPending(true);setParseError(null);
     try {
       const next=await layoutClientRef.current.requestLayout(parsed.graph);
-      if(id!==requestRef.current)return;
+      if(id!==requestRef.current)return false;
       resetSimulation();setGraph(parsed.graph);setPositions(next.positions);setLayout(next);
+      setSessionNotice('');
+      return true;
     } catch(e){if(id===requestRef.current&&e.name!=='LayoutCancelledError')setParseError({reason:e.message,suggestion:'Hãy thử nạp lại.'});}
     finally {if(id===requestRef.current)setLayoutPending(false);}
   };
@@ -228,6 +232,12 @@ export default function App() {
   };
 
   const handleLoadSavedGraph = async (detail) => {
+    if (detail.rawInput == null || detail.vertexCount > LIMITS.MAX_VERTICES || detail.edgeCount > LIMITS.MAX_EDGES) {
+      throw new Error('Đồ thị vượt giới hạn canvas (200 đỉnh, 1000 cạnh). Dùng Chạy đồ thị lớn để chạy trên server và xem preview.');
+    }
+    if (!await applyParsedGraph(detail.rawInput, detail.directed, detail.weighted, detail.displayLabels)) {
+      throw new Error('Không nạp được đồ thị. Đồ thị hiện tại được giữ nguyên.');
+    }
     setRawInput(detail.rawInput);
     setDirected(detail.directed);
     setWeighted(detail.weighted);
@@ -237,27 +247,27 @@ export default function App() {
       directed: detail.directed,
       weighted: detail.weighted,
     });
-    await applyParsedGraph(detail.rawInput, detail.directed, detail.weighted);
   };
 
   const handlePreviewSubgraph = async (preview) => {
     if (!preview?.rawInput) return;
+    if (!await applyParsedGraph(preview.rawInput, Boolean(preview.directed), Boolean(preview.weighted), preview.displayLabels)) return;
     setRawInput(preview.rawInput);
     setDirected(Boolean(preview.directed));
     setWeighted(Boolean(preview.weighted));
     setActiveSavedGraph(null);
-    await applyParsedGraph(preview.rawInput, Boolean(preview.directed), Boolean(preview.weighted));
     setSessionNotice(
       `Đang xem đồ thị kết quả con (${preview.n} đỉnh, ${preview.edgeCount} cạnh) được trích xuất từ đồ thị lớn.`
     );
   };
 
   const handleApplyGeneratedGraph = async (generated) => {
+    if (!await applyParsedGraph(generated.rawInput, generated.directed, generated.weighted)) return false;
     setRawInput(generated.rawInput);
     setDirected(Boolean(generated.directed));
     setWeighted(Boolean(generated.weighted));
     setActiveSavedGraph(null);
-    await applyParsedGraph(generated.rawInput, Boolean(generated.directed), Boolean(generated.weighted));
+    return true;
   };
 
   const handleRunServerJob = async () => {
@@ -694,6 +704,11 @@ export default function App() {
         isOpen={savedDrawerOpen}
         onClose={() => setSavedDrawerOpen(false)}
         onLoadGraph={handleLoadSavedGraph}
+        onRunServerGraph={(saved) => {
+          setLargeSavedGraph(saved);
+          setSavedDrawerOpen(false);
+          setLargeJobOpen(true);
+        }}
       />
 
       <JobHistoryDrawer
@@ -704,6 +719,7 @@ export default function App() {
 
       <LargeJobPanel
         isOpen={largeJobOpen}
+        initialGraph={largeSavedGraph}
         onClose={() => setLargeJobOpen(false)}
         onPreviewSubgraph={handlePreviewSubgraph}
       />
