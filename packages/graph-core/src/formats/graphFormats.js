@@ -1,3 +1,4 @@
+import { JSONParser, TokenType } from '@streamparser/json';
 import { LIMITS, SERVER_LIMITS } from '../limits.js';
 import { sha256Hex } from '../hash.js';
 import { formatWeightUnits, parseStrictInt, parseWeightUnits } from '../graph/fixedPoint.js';
@@ -104,93 +105,71 @@ export async function parseGraphStream(lineIterable, options = {}) {
   } = options;
 
   if (inputFormat === 'JSON') {
-    const chunks = [];
-    let totalLen = 0;
-    for await (const line of lineIterable) {
-      if (line.length > SERVER_LIMITS.MAX_UPLOAD_BYTES) {
-        return {
-          ok: false,
-          error: { line: 1, reason: 'Dữ liệu JSON vượt giới hạn kích thước', suggestion: 'Giảm kích thước file.' },
-        };
-      }
-      totalLen += line.length + 1;
-      if (totalLen > SERVER_LIMITS.MAX_UPLOAD_BYTES) {
-        return {
-          ok: false,
-          error: { line: null, reason: 'File JSON vượt quá 25 MiB', suggestion: 'Giảm kích thước file.' },
-        };
-      }
-      chunks.push(line);
-    }
-
-    let parsedJson;
-    try {
-      parsedJson = JSON.parse(chunks.join('\n'));
-    } catch {
-      return {
-        ok: false,
-        error: { line: 1, reason: 'File JSON không đúng cú pháp', suggestion: 'Kiểm tra cấu trúc JSON.' },
-      };
-    }
-
-    if (!parsedJson || typeof parsedJson !== 'object' || !Array.isArray(parsedJson.edges)) {
-      return {
-        ok: false,
-        error: {
-          line: 1,
-          reason: 'JSON phải là object có mảng "edges"',
-          suggestion: 'Ví dụ: { "directed": false, "weighted": true, "edges": [[1, 2, 5]] }',
-        },
-      };
-    }
-
-    const effDirected = parsedJson.directed !== undefined ? Boolean(parsedJson.directed) : Boolean(directed);
-    const effWeighted = parsedJson.weighted !== undefined ? Boolean(parsedJson.weighted) : Boolean(weighted);
-
+    let effDirected = Boolean(directed);
+    let effWeighted = Boolean(weighted);
     const rawLabeledEdges = [];
-    for (let i = 0; i < parsedJson.edges.length; i++) {
-      const item = parsedJson.edges[i];
-      let uRaw;
-      let vRaw;
-      let wRaw;
-      if (Array.isArray(item)) {
-        [uRaw, vRaw, wRaw] = item;
-      } else if (item && typeof item === 'object') {
-        uRaw = item.u ?? item.source ?? item.from;
-        vRaw = item.v ?? item.target ?? item.to;
-        wRaw = item.w ?? item.weight;
+    const explicitVertices = new Set();
+    let hasEdges = false;
+    let lineNo = 1;
+    let lineLength = 0;
+    let bytes = 0;
+    const encoder = new TextEncoder();
+    const parser = new JSONParser({
+      paths: ['$.edges', '$.edges.*', '$.vertices.*', '$.directed', '$.weighted'],
+      keepStack: false,
+    });
+    let previousToken;
+    parser.onToken = ({ token }) => {
+      if (previousToken === TokenType.COMMA &&
+          (token === TokenType.RIGHT_BRACKET || token === TokenType.RIGHT_BRACE)) {
+        throw new Error('JSON có dấu phẩy thừa');
+      }
+      previousToken = token;
+    };
+    parser.onValue = ({ key, parent, value, stack }) => {
+      if (stack.length === 1) {
+        if (key === 'edges') hasEdges = Array.isArray(value);
+        if (key === 'directed') effDirected = Boolean(value);
+        if (key === 'weighted') effWeighted = Boolean(value);
+        return;
+      }
+      if (!Array.isArray(parent)) return;
+      if (stack[1].key === 'vertices') {
+        explicitVertices.add(String(value).trim());
+        if (explicitVertices.size > maxVertices) throw new Error('Quá nhiều đỉnh');
       } else {
-        return {
-          ok: false,
-          error: { line: i + 1, reason: `Phần tử cạnh thứ ${i + 1} không hợp lệ`, suggestion: 'Dùng [u, v, w] hoặc { u, v, w }.' },
-        };
+        if (rawLabeledEdges.length >= maxEdges) throw new Error('Quá nhiều cạnh');
+        const [u, v, weight] = Array.isArray(value) ? value :
+          [value?.u ?? value?.source ?? value?.from, value?.v ?? value?.target ?? value?.to, value?.w ?? value?.weight];
+        if (u == null || v == null) throw new Error('Cạnh thiếu đỉnh u hoặc v');
+        rawLabeledEdges.push({ uLabel: String(u).trim(), vLabel: String(v).trim(), weightUnits: weight });
       }
-
-      if (uRaw === undefined || uRaw === null || vRaw === undefined || vRaw === null) {
-        return {
-          ok: false,
-          error: { line: i + 1, reason: `Cạnh thứ ${i + 1} thiếu đỉnh u hoặc v`, suggestion: 'Cung cấp đầy đủ đỉnh nguồn và đỉnh đích.' },
-        };
+      // Only normalized entries are needed after this member has been consumed.
+      parent.length = 0;
+    };
+    try {
+      for await (const part of lineIterable) {
+        const chunk = options.jsonChunks ? part : part + '\n';
+        bytes += encoder.encode(chunk).length;
+        if (bytes > SERVER_LIMITS.MAX_UPLOAD_BYTES) throw new Error('File JSON vượt giới hạn dung lượng');
+        for (const ch of chunk) {
+          if (ch === '\n') { lineNo++; lineLength = 0; }
+          else if (++lineLength > maxLineLength) throw new Error('Dòng JSON vượt giới hạn độ dài');
+        }
+        parser.write(chunk);
       }
-
-      const wRes = mapWeightedToken(effWeighted, wRaw !== undefined && wRaw !== null ? String(wRaw) : '');
-      if (!wRes.ok) {
-        return { ok: false, error: { line: i + 1, reason: wRes.reason, suggestion: wRes.suggestion } };
+      if (!parser.isEnded) parser.end();
+      if (!hasEdges) throw new Error('JSON phải là object có mảng "edges"');
+      // The weighted flag may follow the edge list.
+      for (const edge of rawLabeledEdges) {
+        const weight = mapWeightedToken(effWeighted, String(edge.weightUnits ?? ''));
+        if (!weight.ok) throw new Error(weight.reason);
+        if (edge.uLabel === edge.vLabel && weight.weightUnits < 0) throw new Error('Không hỗ trợ cạnh khuyên âm.');
+        edge.weightUnits = weight.weightUnits;
       }
-      if (String(uRaw) === String(vRaw) && wRes.weightUnits < 0) {
-        return { ok: false, error: { line: i + 1, reason: 'Không hỗ trợ cạnh khuyên âm.', suggestion: 'Xóa cạnh khuyên âm.' } };
-      }
-
-      rawLabeledEdges.push({
-        uLabel: String(uRaw).trim(),
-        vLabel: String(vRaw).trim(),
-        weightUnits: wRes.weightUnits,
-      });
+    } catch (err) {
+      return { ok: false, error: { line: lineNo, reason: err.message, suggestion: 'Kiểm tra dữ liệu JSON.' } };
     }
-
-    const explicitVertices = Array.isArray(parsedJson.vertices)
-      ? parsedJson.vertices.map((v) => String(v).trim())
-      : null;
 
     const mapped = mapLabeledEdgesToCanonical(rawLabeledEdges, explicitVertices, {
       directed: effDirected,

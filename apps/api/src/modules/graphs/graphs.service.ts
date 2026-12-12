@@ -178,11 +178,12 @@ export class GraphsService {
     zeroIndexed: boolean;
   }): Promise<UserGraphSummaryDto> {
     const stream = createReadStream(params.filePath, { encoding: 'utf8' });
-    const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+    const rl = params.inputFormat === 'JSON' ? undefined : readline.createInterface({ input: stream, crlfDelay: Infinity });
 
     let parsed;
     try {
-      parsed = await parseGraphStream(rl, {
+      parsed = await parseGraphStream(rl ?? stream, {
+        jsonChunks: !rl,
         inputFormat: params.inputFormat,
         directed: params.directed,
         weighted: params.weighted,
@@ -193,7 +194,7 @@ export class GraphsService {
         maxArrayBufferBytes: SERVER_LIMITS.MAX_ARRAYBUFFER_BYTES,
       });
     } finally {
-      rl.close();
+      rl?.close();
       stream.destroy();
     }
 

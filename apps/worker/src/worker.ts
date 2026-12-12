@@ -1,5 +1,7 @@
-import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createWriteStream, existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker as ThreadWorker } from 'node:worker_threads';
@@ -38,7 +40,7 @@ function resolveStorageDir(rawDir: string): string {
 
 interface WorkerStorage {
   exists(key: string): Promise<boolean>;
-  getText(key: string): Promise<string>;
+  download?(key: string, destination: string): Promise<void>;
   putText(key: string, content: string): Promise<void>;
   resolveLocalPath?(key: string): string;
 }
@@ -70,9 +72,10 @@ function createWorkerStorage(): WorkerStorage {
           throw error;
         }
       },
-      async getText(key: string) {
+      async download(key: string, destination: string) {
         const res = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
-        return (await res.Body?.transformToString('utf-8')) ?? '';
+        if (!res.Body) throw new Error('Empty object response');
+        await pipeline(res.Body as AsyncIterable<Uint8Array>, createWriteStream(destination, { flags: 'wx' }));
       },
       async putText(key: string, content: string) {
         await s3.send(
@@ -92,9 +95,6 @@ function createWorkerStorage(): WorkerStorage {
     async exists(key: string) { return existsSync(path.resolve(baseDir, key)); },
     resolveLocalPath(key: string) {
       return path.resolve(baseDir, key);
-    },
-    async getText(key: string) {
-      return readFile(path.resolve(baseDir, key), 'utf8');
     },
     async putText(key: string, content: string) {
       const target = path.resolve(baseDir, key);
@@ -153,10 +153,12 @@ const bullWorker = new BullWorker<{ jobId: string }>(
       if (acquired === 1) break;
       await new Promise(resolve => setTimeout(resolve, 50));
     }
+    let stagingDir: string | undefined;
     try {
       const current = await prisma.computationJob.findUnique({ where: { id: jobId }, select: { status: true } });
       if (current && ['PENDING', 'RUNNING'].includes(current.status)) await execute();
     } finally {
+      if (stagingDir) await rm(stagingDir, { recursive: true, force: true }).catch(err => logger.warn({ err }, 'Could not clean staged input'));
       await ownershipRedis.eval(`
         if redis.call('HGET', KEYS[1], 'token') == ARGV[1] then
           return redis.call('DEL', KEYS[1])
@@ -193,10 +195,13 @@ const bullWorker = new BullWorker<{ jobId: string }>(
 
       const algoPolicy = SERVER_LIMITS.ALGORITHMS[job.resolvedAlgorithmId];
       const timeoutMs = algoPolicy?.timeoutMs ?? 30_000;
-      const inputFilePath = storage.resolveLocalPath
-        ? storage.resolveLocalPath(job.graphBlob.storageKey)
-        : undefined;
-      const inputText = inputFilePath ? undefined : await storage.getText(job.graphBlob.storageKey);
+      let inputFilePath = storage.resolveLocalPath?.(job.graphBlob.storageKey);
+      if (!inputFilePath) {
+        if (!storage.download) throw new Error('Missing graph input provider');
+        stagingDir = await mkdtemp(path.join(tmpdir(), 'graph-worker-'));
+        inputFilePath = path.join(stagingDir, 'input.txt');
+        await storage.download(job.graphBlob.storageKey, inputFilePath);
+      }
 
       const freshAfterRead = await prisma.computationJob.findUnique({
         where: { id: jobId },
@@ -210,7 +215,6 @@ const bullWorker = new BullWorker<{ jobId: string }>(
             jobId: job.id,
             graphHash: job.graphBlob.graphHash,
             inputFilePath,
-            inputText,
             directed: job.graphBlob.directed,
             weighted: job.graphBlob.weighted,
             requestedAlgorithmId: job.requestedAlgorithmId,

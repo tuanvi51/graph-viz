@@ -116,6 +116,7 @@ export declare function assertArrayBufferBudget(
 export declare function parseGraphStream(
   lineIterable: AsyncIterable<string> | Iterable<string>,
   options?: {
+    jsonChunks?: boolean;
     inputFormat?: 'TXT_EDGE_LIST' | 'CSV' | 'JSON';
     directed?: boolean;
     weighted?: boolean;

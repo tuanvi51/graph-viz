@@ -1,3 +1,10 @@
+import { z } from 'zod';
+import { zodToJsonSchema } from 'zod-to-json-schema';
+import {
+  CACHE_SCOPES, JOB_STATUSES, registerSchema, loginSchema, changePasswordSchema,
+  createGraphSchema, listGraphsQuerySchema, graphIdParamSchema, createJobSchema,
+  listJobsQuerySchema, jobIdParamSchema, downloadFormatSchema, pairQuerySchema,
+} from '@prj/shared';
 export const openApiSpec = {
   openapi: '3.0.3',
   info: {
@@ -82,3 +89,85 @@ export const openApiSpec = {
     },
   },
 };
+
+const str = z.string();
+const num = z.number();
+const bool = z.boolean();
+const record = z.record(z.unknown());
+const user = z.object({ id: str, name: str, email: str, role: z.enum(['USER','ADMIN']), createdAt: str,
+  quota: z.object({ usedStorageBytes: num, maxStorageBytes: num, activeJobs: num, maxConcurrentJobs: num }).optional() });
+const session = z.object({ user, accessToken: str });
+const graph = z.object({ id: str, graphBlobId: str, graphHash: str, title: str, originalFilename: str.nullable(),
+  inputFormat: z.enum(['TXT_EDGE_LIST','CSV','JSON']), directed: bool, weighted: bool, vertexCount: num,
+  edgeCount: num, sizeBytes: num, createdAt: str, updatedAt: str });
+const graphDetail = graph.extend({ rawInput: str.nullable(), metadata: record.nullable(), displayLabels: z.record(str).optional() });
+const preview = z.object({ n: num, edgeCount: num, directed: bool, weighted: bool, displayLabels: z.record(str), rawInput: str });
+const job = z.object({ id: str, graphBlobId: str, userGraphId: str.nullable(), graphTitle: str.nullable(),
+  requestedAlgorithmId: str, resolvedAlgorithmId: str, params: record, status: z.enum(JOB_STATUSES),
+  cacheHit: bool, cacheScope: z.enum(CACHE_SCOPES), cacheId: str.nullable(), summaryJson: record.nullable(),
+  previewSubgraph: preview.nullable(), artifactAvailable: bool, artifactExpiresAt: str.nullable(),
+  errorCode: str.nullable(), errorMessage: str.nullable(), createdAt: str, startedAt: str.nullable(), completedAt: str.nullable() });
+const pair = z.object({ u: num, v: num, uLabel: str, vLabel: str, ok: bool, status: str,
+  pathVertices: num.array(), pathVerticesLabeled: str.array().optional(), pathEdgeIds: str.array(), costLabel: str });
+const error = z.object({ success: z.literal(false), error: z.object({ code: str, message: str, requestId: str.optional(),
+  details: z.array(z.object({ field: str.optional(), line: num.nullable().optional(), message: str, suggestion: str.optional() })).optional() }) });
+
+function schema(value: z.ZodTypeAny) {
+  return zodToJsonSchema(value, { target: 'openApi3', $refStrategy: 'none' });
+}
+function json(value: z.ZodTypeAny) {
+  return { 'application/json': { schema: schema(value) } };
+}
+function parameters(object: z.AnyZodObject, location: 'path' | 'query') {
+  return Object.entries(object.shape as Record<string, z.ZodTypeAny>).map(([name, value]) => ({
+    name, in: location, required: location === 'path' || !value.isOptional(), schema: schema(value),
+  }));
+}
+type Contract = { body?: z.ZodTypeAny; data?: z.ZodTypeAny; query?: z.AnyZodObject; paged?: boolean };
+const contracts: Record<string, Contract> = {
+  'get /health': { data: z.object({ status: str, uptimeSeconds: num, database: str, timestamp: str, queue: record.optional() }) },
+  'post /auth/register': { body: registerSchema, data: session },
+  'post /auth/login': { body: loginSchema, data: session },
+  'post /auth/refresh': { data: session },
+  'post /auth/logout': { data: z.object({ loggedOut: bool }) },
+  'post /auth/change-password': { body: changePasswordSchema, data: z.object({ passwordChanged: bool }) },
+  'get /auth/me': { data: z.object({ user }) },
+  'post /graphs': { body: createGraphSchema, data: z.object({ graph }) },
+  'post /graphs/upload': { data: z.object({ graph }) },
+  'get /graphs': { query: listGraphsQuerySchema, data: z.object({ graphs: graph.array() }), paged: true },
+  'get /graphs/{id}': { data: z.object({ graph: graphDetail }) },
+  'delete /graphs/{id}': { data: z.object({ deleted: bool }) },
+  'post /jobs': { body: createJobSchema, data: z.object({ job }) },
+  'get /jobs': { query: listJobsQuerySchema, data: z.object({ jobs: job.array() }), paged: true },
+  'get /jobs/{id}': { data: z.object({ job }) },
+  'post /jobs/{id}/cancel': { data: z.object({ job }) },
+  'get /jobs/{id}/pair': { query: pairQuerySchema, data: z.object({ pair }) },
+  'get /jobs/{id}/download': { query: downloadFormatSchema },
+  'get /jobs/{id}/events': {},
+};
+for (const [path, methods] of Object.entries(openApiSpec.paths)) {
+  for (const [method, operation] of Object.entries(methods)) {
+    const contract = contracts[method + ' ' + path];
+    const params = path.includes('{id}') ? parameters(path.startsWith('/jobs') ? jobIdParamSchema : graphIdParamSchema, 'path') : [];
+    if (contract.query) params.push(...parameters(contract.query, 'query'));
+    Object.assign(operation, { parameters: params });
+    if (method === 'post' && path === '/jobs') Object.assign(operation, { parameters: [...params,
+      { in: 'header', name: 'Idempotency-Key', required: false, schema: schema(str.min(1).max(128)) }] });
+    if (contract.body) Object.assign(operation, { requestBody: { required: true, content: json(contract.body) } });
+    if (path === '/graphs/upload') Object.assign(operation, { requestBody: { required: true, content: {
+      'multipart/form-data': { schema: { type: 'object', required: ['file'], properties: {
+        file: { type: 'string', format: 'binary' }, title: schema(str), inputFormat: schema(z.enum(['JSON','CSV','TXT_EDGE_LIST'])),
+        weighted: schema(bool), directed: schema(bool), zeroIndexed: schema(bool),
+      } } },
+    } } });
+    for (const [status, response] of Object.entries(operation.responses as Record<string, { description: string }>)) {
+      if (Number(status) >= 400) Object.assign(response, { content: json(error) });
+      else if (contract.data) {
+        const success = z.object({ success: z.literal(true), data: contract.data });
+        Object.assign(response, { content: json(contract.paged ? success.extend({ meta: z.object({ nextCursor: str.nullable() }) }) : success) });
+      } else if (path.endsWith('/events')) Object.assign(response, { content: { 'text/event-stream': { schema: schema(str) } } });
+      else Object.assign(response, { content: { 'application/json': { schema: schema(record) }, 'text/plain': { schema: schema(str) }, 'text/csv': { schema: schema(str) } } });
+    }
+    Object.assign(operation.responses, { default: { description: 'API error', content: json(error) } });
+  }
+}

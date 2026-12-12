@@ -59,6 +59,21 @@ describe('Compact Graph CSR & ArrayBuffer Budget', () => {
 });
 
 describe('Streaming Parser, Custom Labels, Multi-format Export & Subgraph Preview', () => {
+  it('accepts split JSON tokens and metadata after edges, and rejects incomplete or oversized input', async () => {
+    const options = { inputFormat: 'JSON', jsonChunks: true, maxLineLength: 64 };
+    const result = await parseGraphStream(['{"edges":[["H', 'N","DN",-2]],\n', '"weighted":true,"directed":true}'], options);
+    expect(result.canonicalText).toBe('2 1\n2 1 -2');
+    expect(result.labelMap).toEqual([null, 'DN', 'HN']);
+    for (const invalid of ['{"edges":[[1,2],]}', '{"edges":[', '{"edges":[[1,2]]}true']) {
+      expect((await parseGraphStream([invalid], options)).ok).toBe(false);
+    }
+    async function* tooLong() {
+      yield '{"edges":[\n';
+      yield ' '.repeat(65);
+      throw new Error('read beyond oversized line');
+    }
+    expect((await parseGraphStream(tooLong(), options)).error).toMatchObject({ line: 2, reason: 'Dòng JSON vượt giới hạn độ dài' });
+  });
   it('rejects lines exceeding MAX_LINE_LENGTH without reading further', async () => {
     const longLine = '1 '.repeat(3000);
     const res = await parseGraphStream(linesFromString(`3 1\n${longLine}`), {

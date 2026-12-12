@@ -6,10 +6,8 @@ import {
   SERVER_LIMITS,
   assertArrayBufferBudget,
   buildCompactGraph,
-  canonicalizeGraph,
   extractPreviewSubgraph,
   getAlgorithmById,
-  parseGraphInput,
   parseGraphStream,
   runCompactAlgorithm,
 } from '@prj/graph-core';
@@ -61,49 +59,33 @@ async function runWorker() {
   emitStage('PARSING');
   let canonical = null;
 
-  if (inputFilePath) {
-    const fileStream = createReadStream(inputFilePath, { encoding: 'utf8' });
-    const rl = readline.createInterface({ input: fileStream, crlfDelay: Infinity });
-    try {
-      const streamed = await parseGraphStream(rl, {
-        inputFormat: 'TXT_EDGE_LIST',
-        directed: Boolean(directed),
-        weighted: Boolean(weighted),
-        maxVertices,
-        maxEdges,
-        maxArrayBufferBytes: SERVER_LIMITS.MAX_ARRAYBUFFER_BYTES,
-      });
-      if (!streamed.ok || !streamed.canonicalGraph) {
-        parentPort?.postMessage({
-          type: 'error',
-          errorCode: 'GRAPH_PARSE_ERROR',
-          errorMessage: streamed.error?.reason || 'Dữ liệu đồ thị không hợp lệ',
-        });
-        return;
-      }
-      canonical = streamed.canonicalGraph;
-    } finally {
-      rl.close();
-      fileStream.destroy();
+  // Both storage adapters use the canonical streaming parser. Iterating a
+  // legacy text payload by line avoids building another graph and adjacency list.
+  function* textLines(text) {
+    let start = 0;
+    while (start < text.length) {
+      const end = text.indexOf('\n', start);
+      if (end < 0) { yield text.slice(start); return; }
+      yield text.slice(start, end);
+      start = end + 1;
     }
-  } else {
-    const parsed = parseGraphInput(String(inputText ?? ''), {
-      directed: Boolean(directed),
-      weighted: Boolean(weighted),
-      maxVertices,
-      maxEdges,
+  }
+  const stream = inputFilePath ? createReadStream(inputFilePath, { encoding: 'utf8' }) : null;
+  const lines = stream && readline.createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    const parsed = await parseGraphStream(lines ?? textLines(inputText ?? ''), {
+      inputFormat: 'TXT_EDGE_LIST', directed: Boolean(directed), weighted: Boolean(weighted),
+      maxVertices, maxEdges, maxArrayBufferBytes: SERVER_LIMITS.MAX_ARRAYBUFFER_BYTES,
     });
-
-    if (!parsed.ok || !parsed.graph) {
-      parentPort?.postMessage({
-        type: 'error',
-        errorCode: 'GRAPH_PARSE_ERROR',
-        errorMessage: parsed.error?.reason || 'Dữ liệu đồ thị không hợp lệ',
-      });
+    if (!parsed.ok || !parsed.canonicalGraph) {
+      parentPort?.postMessage({ type: 'error', errorCode: 'GRAPH_PARSE_ERROR',
+        errorMessage: parsed.error?.reason || 'Dữ liệu đồ thị không hợp lệ' });
       return;
     }
-
-    canonical = canonicalizeGraph(parsed.graph);
+    canonical = parsed.canonicalGraph;
+  } finally {
+    lines?.close();
+    stream?.destroy();
   }
   const algorithm = getAlgorithmById(requestedAlgorithmId, canonical);
 

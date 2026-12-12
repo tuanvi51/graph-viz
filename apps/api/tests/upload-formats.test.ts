@@ -226,6 +226,10 @@ describe('V2: Streaming Upload, Hygiene, Formats, Label Snapshots, CSR Preview, 
     const specRes = await request(ctx.app).get('/docs/openapi.json');
     expect(specRes.status).toBe(200);
     expect(specRes.body.openapi).toBe('3.0.3');
+    const paths = specRes.body.paths;
+    expect(paths['/jobs'].post.requestBody.content['application/json'].schema.properties.graphId.format).toBe('uuid');
+    expect(paths['/jobs'].post.responses['202'].content['application/json'].schema.properties.data.properties.job.properties.status.enum).toContain('PENDING');
+    expect(paths['/jobs/{id}/pair'].get.parameters.map((p: { name: string }) => p.name)).toEqual(['id', 'u', 'v']);
 
     const token = await register('gc@example.com', 'GC User');
     const up = await request(ctx.app)

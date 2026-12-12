@@ -24,5 +24,8 @@
     "./hash": "./src/hash.js",
     "./algorithms": "./src/algorithms/index.js",
     "./algorithms/*": "./src/algorithms/*.js"
+  },
+  "dependencies": {
+    "@streamparser/json": "^0.0.22"
   }
 }
