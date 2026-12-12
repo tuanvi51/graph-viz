@@ -325,7 +325,7 @@ const bullWorker = new BullWorker<{ jobId: string }>(
                 ? (msg.previewSubgraphJson as Prisma.InputJsonValue)
                 : undefined;
 
-              await prisma.$transaction(async (tx) => {
+              const persistResult = () => prisma.$transaction(async (tx) => {
                 const updated = await tx.computationJob.updateMany({
                   where: waiters,
                   data: {
@@ -372,6 +372,15 @@ const bullWorker = new BullWorker<{ jobId: string }>(
                   data: { cacheId: cache.id },
                 });
               });
+              try {
+                await persistResult();
+              } catch (err) {
+                // The pool can discover a dropped connection only on its next write.
+                // The transaction only updates active waiters, so replay is safe
+                // even when the first commit succeeded but its reply was lost.
+                if ((err as { code?: string }).code !== 'P1017') throw err;
+                await persistResult();
+              }
             } else {
               await prisma.computationJob.updateMany({
                 where: waiters,
