@@ -1,6 +1,7 @@
 node_modules/
 dist/
 storage/
+!apps/api/src/core/storage/
 .local-backups/
 *.log
 .env
