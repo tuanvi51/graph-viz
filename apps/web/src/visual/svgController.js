@@ -296,6 +296,15 @@ export class GraphSvgController {
   }
 
   _stopLiveForce() {}
+  clear() {
+    this._stopLiveForce();
+    this.graph = null;
+    this.routes = {};
+    this.positions = {};
+    this.pinned = new Set();
+    this.selected = null;
+    this._rebuildDom();
+  }
   setGraph(graph, positions, pinnedIterable = []) {
     this._stopLiveForce();
     this.graph = graph;
@@ -467,12 +476,23 @@ export class GraphSvgController {
         cx: 0,
         cy: 0,
       });
-      const label = svgEl('text', {
+      const fullLabel = String(this.graph.displayLabels?.[v] ?? v);
+      const shortLabel = fullLabel.length > 7 ? `${fullLabel.slice(0, 6)}…` : fullLabel;
+      const labelAttrs = {
         class: 'node-label',
         'text-anchor': 'middle',
         'dominant-baseline': 'central',
-      });
-      label.textContent = String(this.graph.displayLabels?.[v] ?? v);
+      };
+      if (fullLabel.length >= 6) {
+        labelAttrs.style = 'font-size: 9.5px';
+      } else if (fullLabel.length >= 4) {
+        labelAttrs.style = 'font-size: 10.5px';
+      }
+      const label = svgEl('text', labelAttrs);
+      label.textContent = shortLabel;
+
+      const titleEl = svgEl('title');
+      titleEl.textContent = fullLabel;
 
       // Ký hiệu cảnh báo (!) cho trạng thái chu trình âm / xung đột (không dùng màu làm dấu hiệu duy nhất)
       const warnBadge = svgEl('text', {
@@ -484,6 +504,7 @@ export class GraphSvgController {
       });
       warnBadge.textContent = '!';
 
+      gNode.appendChild(titleEl);
       gNode.appendChild(circle);
       gNode.appendChild(label);
 

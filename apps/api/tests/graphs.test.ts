@@ -377,4 +377,172 @@ describe('Health & Graphs API', () => {
       expect(detailB.body.data.graph.rawInput).toContain('3 2');
     }
   });
+
+  it('saves freeform string-labeled and CSV/JSON graphs via POST /api/v1/graphs and returns displayLabels', async () => {
+    const token = await registerUser('flexsave@example.com', 'Flex Save');
+    const saveRes = await request(ctx.app)
+      .post('/api/v1/graphs')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        title: 'Tuyến miền Bắc',
+        rawInput: 'HaNoi HaiPhong 100\nHaiPhong QuangNinh 50',
+        directed: true,
+        weighted: true,
+      });
+
+    expect(saveRes.status).toBe(201);
+    const saved = saveRes.body.data.graph;
+    expect(saved.vertexCount).toBe(3);
+    expect(saved.edgeCount).toBe(2);
+
+    const detailRes = await request(ctx.app)
+      .get(`/api/v1/graphs/${saved.id}`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(detailRes.status).toBe(200);
+    expect(detailRes.body.data.graph.firstVertexLabel).toBe('HaNoi');
+    expect(detailRes.body.data.graph.rawInput).toBe('HaNoi HaiPhong 100\nHaiPhong QuangNinh 50');
+    expect(detailRes.body.data.graph.displayLabels).toEqual({
+      1: 'HaNoi',
+      2: 'HaiPhong',
+      3: 'QuangNinh',
+    });
+
+    const listRes = await request(ctx.app)
+      .get('/api/v1/graphs')
+      .set('Authorization', `Bearer ${token}`);
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.data.graphs[0].firstVertexLabel).toBeUndefined();
+
+    // JSON with isolated vertex preserves all vertices when reopened
+    const isolatedSave = await request(ctx.app)
+      .post('/api/v1/graphs')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        title: 'Đồ thị có đỉnh cô lập',
+        rawInput: JSON.stringify({ nodes: ['A', 'B', 'CoLap'], edges: [['A', 'B', 5]] }),
+        directed: false,
+        weighted: true,
+      });
+    expect(isolatedSave.status).toBe(201);
+    const isoDetail = await request(ctx.app)
+      .get(`/api/v1/graphs/${isolatedSave.body.data.graph.id}`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(isoDetail.status).toBe(200);
+    expect(isoDetail.body.data.graph.rawInput).toContain('CoLap');
+  });
+
+  it('resolves string/0-indexed/large-numeric vertex labels in Jobs & Floyd pair queries and rejects all invalid/inapplicable job exceptions', async () => {
+    const token = await registerUser('joblabels@example.com', 'Job Labels');
+
+    // 1. String & large numeric code labels (e.g. student/station codes > 100_000)
+    const upRes = await request(ctx.app)
+      .post('/api/v1/graphs/upload')
+      .set('Authorization', `Bearer ${token}`)
+      .field('title', 'Tuyến trạm mã số & chữ')
+      .field('directed', 'true')
+      .field('weighted', 'true')
+      .attach(
+        'file',
+        Buffer.from('HaNoi 20215001 120\n20215001 QuangNinh 60\n0 HaNoi 15', 'utf8'),
+        'stations.txt'
+      );
+    expect(upRes.status).toBe(201);
+    const graphId = upRes.body.data.graph.id as string;
+
+    // Valid Dijkstra job with string + large-numeric label
+    const dijkstraJob = await request(ctx.app)
+      .post('/api/v1/jobs')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        graphId,
+        algorithmId: 'dijkstra',
+        params: { source: '0', target: '20215001' },
+      });
+    expect([200, 202]).toContain(dijkstraJob.status);
+
+    // Wait for completion & verify summaryParams has original labels
+    let jobDetail = dijkstraJob.body.data.job;
+    for (let i = 0; i < 60 && (jobDetail.status === 'PENDING' || jobDetail.status === 'RUNNING'); i++) {
+      await new Promise((r) => setTimeout(r, 30));
+      const poll = await request(ctx.app)
+        .get(`/api/v1/jobs/${jobDetail.id}`)
+        .set('Authorization', `Bearer ${token}`);
+      jobDetail = poll.body.data.job;
+    }
+    expect(jobDetail.status).toBe('COMPLETED');
+    expect(jobDetail.summaryJson.totalWeightLabel).toBe('135');
+    expect(jobDetail.summaryJson.summaryParams.source).toBe('0');
+    expect(jobDetail.summaryJson.summaryParams.target).toBe('20215001');
+
+    // Floyd-Warshall + string/large-numeric pair query + invalid pair query exception
+    const floydJob = await request(ctx.app)
+      .post('/api/v1/jobs')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ graphId, algorithmId: 'floyd_warshall', params: {} });
+    expect([200, 202]).toContain(floydJob.status);
+    let fwDone = floydJob.body.data.job;
+    for (let i = 0; i < 60 && (fwDone.status === 'PENDING' || fwDone.status === 'RUNNING'); i++) {
+      await new Promise((r) => setTimeout(r, 30));
+      const poll = await request(ctx.app)
+        .get(`/api/v1/jobs/${fwDone.id}`)
+        .set('Authorization', `Bearer ${token}`);
+      fwDone = poll.body.data.job;
+    }
+    expect(fwDone.status).toBe('COMPLETED');
+
+    const pairOk = await request(ctx.app)
+      .get(`/api/v1/jobs/${fwDone.id}/pair?u=HaNoi&v=QuangNinh`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(pairOk.status).toBe(200);
+    expect(pairOk.body.data.pair.costLabel).toBe('180');
+    expect(pairOk.body.data.pair.pathVerticesLabeled).toEqual(['HaNoi', '20215001', 'QuangNinh']);
+
+    const pairLargeCode = await request(ctx.app)
+      .get(`/api/v1/jobs/${fwDone.id}/pair?u=20215001&v=QuangNinh`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(pairLargeCode.status).toBe(200);
+    expect(pairLargeCode.body.data.pair.costLabel).toBe('60');
+
+    const pairBad = await request(ctx.app)
+      .get(`/api/v1/jobs/${fwDone.id}/pair?u=HaNoi&v=KhongTonTai`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(pairBad.status).toBe(400);
+    expect(pairBad.body.error.code).toBe('VALIDATION_ERROR');
+
+    // Exception cases: unknown vertex, negative vertex, decimal vertex, Kruskal on directed graph, negative self-loop upload
+    const unknownVertexJob = await request(ctx.app)
+      .post('/api/v1/jobs')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ graphId, algorithmId: 'bfs', params: { source: 'ThanhPhoAo' } });
+    expect(unknownVertexJob.status).toBe(400);
+    expect(unknownVertexJob.body.error.code).toBe('VALIDATION_ERROR');
+
+    const negativeVertexJob = await request(ctx.app)
+      .post('/api/v1/jobs')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ graphId, algorithmId: 'bfs', params: { source: '-5' } });
+    expect(negativeVertexJob.status).toBe(400);
+
+    const decimalVertexJob = await request(ctx.app)
+      .post('/api/v1/jobs')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ graphId, algorithmId: 'bfs', params: { source: '1.5' } });
+    expect(decimalVertexJob.status).toBe(400);
+
+    const kruskalOnDirected = await request(ctx.app)
+      .post('/api/v1/jobs')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ graphId, algorithmId: 'kruskal', params: {} });
+    expect(kruskalOnDirected.status).toBe(400);
+    expect(kruskalOnDirected.body.error.code).toBe('ALGORITHM_NOT_APPLICABLE');
+
+    const badSelfLoopUpload = await request(ctx.app)
+      .post('/api/v1/graphs/upload')
+      .set('Authorization', `Bearer ${token}`)
+      .field('directed', 'true')
+      .field('weighted', 'true')
+      .attach('file', Buffer.from('A A -5\nA B 2', 'utf8'), 'bad.txt');
+    expect(badSelfLoopUpload.status).toBe(400);
+    expect(badSelfLoopUpload.body.error.code).toBe('GRAPH_PARSE_ERROR');
+  });
 });

@@ -14,6 +14,7 @@ function createMulberry32(seed) {
 export function generateSampleGraph({
   type = 'random_sparse',
   n = 10,
+  m,
   directed = false,
   weighted = true,
   minWeight = 1,
@@ -29,6 +30,9 @@ export function generateSampleGraph({
 
   const edgeSet = new Set();
   const edges = [];
+  let effDirected = Boolean(directed);
+  let effWeighted = Boolean(weighted);
+
   const addEdge = (u, v, w) => {
     if (u === v) return false;
     const key = effDirected ? `${u}>${v}` : `${Math.min(u, v)}-${Math.max(u, v)}`;
@@ -38,8 +42,78 @@ export function generateSampleGraph({
     return true;
   };
 
-  let effDirected = directed;
-  let effWeighted = weighted;
+  const hasExplicitM = m !== undefined && m !== null && Number.isFinite(Number(m));
+
+  if (hasExplicitM) {
+    const maxPossible = effDirected ? safeN * (safeN - 1) : Math.floor((safeN * (safeN - 1)) / 2);
+    const targetM = Math.max(0, Math.min(500_000, maxPossible, Math.trunc(Number(m))));
+
+    // 1. Tạo khung liên thông cơ bản trước (tối đa min(targetM, safeN - 1) cạnh)
+    for (let v = 2; v <= safeN && edges.length < targetM; v++) {
+      const p = Math.floor(rand() * (v - 1)) + 1;
+      if (effDirected && rand() < 0.35) {
+        addEdge(v, p, pickWeight());
+      } else {
+        addEdge(p, v, pickWeight());
+      }
+    }
+
+    // 2. Bổ sung đủ chính xác targetM cạnh đơn
+    if (edges.length < targetM) {
+      if (safeN <= 1500 && targetM > maxPossible * 0.45) {
+        const candidates = [];
+        if (effDirected) {
+          for (let u = 1; u <= safeN; u++) {
+            for (let v = 1; v <= safeN; v++) {
+              if (u !== v && !edgeSet.has(`${u}>${v}`)) {
+                candidates.push([u, v]);
+              }
+            }
+          }
+        } else {
+          for (let u = 1; u <= safeN; u++) {
+            for (let v = u + 1; v <= safeN; v++) {
+              if (!edgeSet.has(`${u}-${v}`)) {
+                candidates.push([u, v]);
+              }
+            }
+          }
+        }
+        const need = Math.min(candidates.length, targetM - edges.length);
+        for (let i = 0; i < need; i++) {
+          const j = i + Math.floor(rand() * (candidates.length - i));
+          const picked = candidates[j];
+          candidates[j] = candidates[i];
+          addEdge(picked[0], picked[1], pickWeight());
+        }
+      } else {
+        let attempts = 0;
+        const maxAttempts = Math.max(200, (targetM - edges.length) * 10);
+        while (edges.length < targetM && attempts < maxAttempts) {
+          attempts += 1;
+          const u = Math.floor(rand() * safeN) + 1;
+          const v = Math.floor(rand() * safeN) + 1;
+          addEdge(u, v, pickWeight());
+        }
+        if (edges.length < targetM) {
+          for (let u = 1; u <= safeN && edges.length < targetM; u++) {
+            const startV = effDirected ? 1 : u + 1;
+            for (let v = startV; v <= safeN && edges.length < targetM; v++) {
+              if (u !== v) addEdge(u, v, pickWeight());
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      n: safeN,
+      m: edges.length,
+      directed: effDirected,
+      weighted: effWeighted,
+      rawInput: `${safeN} ${edges.length}\n${edges.join('\n')}`,
+    };
+  }
 
   if (type === 'tree') {
     effDirected = false;

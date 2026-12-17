@@ -98,8 +98,8 @@ const user = z.object({ id: str, name: str, email: str, role: z.enum(['USER','AD
   quota: z.object({ usedStorageBytes: num, maxStorageBytes: num, activeJobs: num, maxConcurrentJobs: num }).optional() });
 const session = z.object({ user, accessToken: str });
 const graph = z.object({ id: str, graphBlobId: str, graphHash: str, title: str, originalFilename: str.nullable(),
-  inputFormat: z.enum(['TXT_EDGE_LIST','CSV','JSON']), directed: bool, weighted: bool, vertexCount: num,
-  edgeCount: num, sizeBytes: num, createdAt: str, updatedAt: str });
+  inputFormat: z.enum(['TXT_EDGE_LIST','CSV','JSON']), directed: bool, weighted: bool, hasNegativeEdge: bool.optional(), vertexCount: num,
+  edgeCount: num, sizeBytes: num, firstVertexLabel: str.optional(), createdAt: str, updatedAt: str });
 const graphDetail = graph.extend({ rawInput: str.nullable(), metadata: record.nullable(), displayLabels: z.record(str).optional() });
 const preview = z.object({ n: num, edgeCount: num, directed: bool, weighted: bool, displayLabels: z.record(str), rawInput: str });
 const job = z.object({ id: str, graphBlobId: str, userGraphId: str.nullable(), graphTitle: str.nullable(),

@@ -118,7 +118,7 @@ export default function JobHistoryDrawer({ isOpen, onClose, onPreviewSubgraph })
     setError('');
     setPairQuerying(true);
     try {
-      const pair = await queryFloydServerPair(jobId, Number(pairU), Number(pairV));
+      const pair = await queryFloydServerPair(jobId, String(pairU).trim(), String(pairV).trim());
       if (pairTargetRef.current === jobId) {
         setPairResult(pair);
       }
@@ -156,10 +156,10 @@ export default function JobHistoryDrawer({ isOpen, onClose, onPreviewSubgraph })
           </div>
           <div className="pro-modal-title-group">
             <h2 id="job-history-title" className="pro-modal-title">
-              Lịch sử chạy trên Server
+              Lịch sử chạy dữ liệu lớn
             </h2>
             <p className="pro-modal-subtitle">
-              Theo dõi tiến độ tác vụ bất đồng bộ, truy vấn cặp đỉnh Floyd và tải file kết quả.
+              Xem lại kết quả tính toán đồ thị lớn, truy vấn cặp đỉnh Floyd và tải lại file kết quả.
             </p>
           </div>
           <div className="pro-header-actions">
@@ -198,8 +198,8 @@ export default function JobHistoryDrawer({ isOpen, onClose, onPreviewSubgraph })
               <circle cx="12" cy="12" r="10" />
               <polyline points="12 6 12 12 16 14" />
             </svg>
-            <strong>Chưa có tác vụ nào chạy trên Server</strong>
-            <span className="muted-note">Bạn có thể bấm "Chạy Server" hoặc mở mục "File lớn" để gửi tác vụ bất đồng bộ.</span>
+            <strong>Chưa có lịch sử xử lý đồ thị lớn</strong>
+            <span className="muted-note">Khi bạn tải file hoặc sinh mẫu đồ thị lớn (&gt; 200 đỉnh) rồi chạy thuật toán, kết quả sẽ lưu tại đây.</span>
           </div>
         ) : (
           <div className="saved-list">
@@ -272,7 +272,7 @@ export default function JobHistoryDrawer({ isOpen, onClose, onPreviewSubgraph })
                           type="button"
                           className="btn-sm secondary-soft"
                           onClick={() => {
-                            onPreviewSubgraph?.(job.previewSubgraph);
+                            onPreviewSubgraph?.(job.previewSubgraph, job);
                             onClose();
                           }}
                         >
@@ -281,30 +281,26 @@ export default function JobHistoryDrawer({ isOpen, onClose, onPreviewSubgraph })
                       )}
                       {job.status === 'COMPLETED' && job.artifactAvailable && (
                         <>
-                          <button
-                            type="button"
-                            className="btn-sm primary"
-                            disabled={busyId === job.id}
-                            onClick={() => handleDownload(job.id, 'json')}
-                          >
-                            JSON
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-sm"
-                            disabled={busyId === job.id}
-                            onClick={() => handleDownload(job.id, 'txt')}
-                          >
-                            TXT
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-sm"
-                            disabled={busyId === job.id}
-                            onClick={() => handleDownload(job.id, 'csv')}
-                          >
-                            CSV
-                          </button>
+                          {(['json', 'txt', 'csv']).map((fmt) => {
+                            const label = fmt.toUpperCase();
+                            return (
+                              <button
+                                key={fmt}
+                                type="button"
+                                className="btn-sm export-btn"
+                                title={`Tải ${label}`}
+                                disabled={busyId === job.id}
+                                onClick={() => handleDownload(job.id, fmt)}
+                              >
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                  <polyline points="7 10 12 15 17 10" />
+                                  <line x1="12" y1="15" x2="12" y2="3" />
+                                </svg>
+                                {label}
+                              </button>
+                            );
+                          })}
                         </>
                       )}
                       {job.status === 'COMPLETED' && !job.artifactAvailable && (
@@ -318,8 +314,7 @@ export default function JobHistoryDrawer({ isOpen, onClose, onPreviewSubgraph })
                       <div className="row-wrap" style={{ gap: 6 }}>
                         <span style={{ fontSize: '0.81rem', fontWeight: 600 }}>Cặp đỉnh (u → v):</span>
                         <input
-                          type="number"
-                          min={1}
+                          type="text"
                           value={pairU}
                           onChange={(e) => setPairU(e.target.value)}
                           onKeyDown={(e) => {
@@ -328,13 +323,12 @@ export default function JobHistoryDrawer({ isOpen, onClose, onPreviewSubgraph })
                               void handleQueryPair(job.id);
                             }
                           }}
-                          style={{ width: 72, padding: '5px 8px' }}
+                          style={{ width: 84, padding: '5px 8px' }}
                           aria-label="Đỉnh u"
                         />
                         <span>→</span>
                         <input
-                          type="number"
-                          min={1}
+                          type="text"
                           value={pairV}
                           onChange={(e) => setPairV(e.target.value)}
                           onKeyDown={(e) => {

@@ -62,7 +62,9 @@ export function formatNormalizationNotice(report) {
   const parts = [];
   if (report?.droppedCount) parts.push(`gộp ${report.droppedCount} cạnh trùng`);
   if (report?.removedLoopCount) parts.push(`bỏ ${report.removedLoopCount} cạnh khuyên`);
-  return parts.length ? `Đã ${parts.join(' và ')}.` : '';
+  if (parts.length === 0) return '';
+  if (parts.length === 1) return `Đã ${parts[0]}.`;
+  return `Đã ${parts.slice(0, -1).join(', ')} và ${parts[parts.length - 1]}.`;
 }
 
 /**

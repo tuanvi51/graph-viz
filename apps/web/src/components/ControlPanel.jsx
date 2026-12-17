@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import { formatNormalizationNotice, VI } from '../config/vi.js';
 import { resolveAlgorithmId } from '@prj/graph-core/algorithms';
 import { formatVertexLabel } from '../utils/vertexLabels.js';
@@ -12,11 +12,14 @@ export default function ControlPanel({
   onWeightedChange,
   parseError,
   graph,
+  largeGraph = null,
+  uploadingFile = false,
+  onClearLargeGraph,
+  onSelectUploadFile,
+  onRequestUploadClick,
   displayLabels = null,
-  onUseExample,
   onOpenGenerator,
   onOpenCompare,
-  onOpenLargeUpload,
   onApplyInput,
   algorithmId,
   onAlgorithmChange,
@@ -24,21 +27,17 @@ export default function ControlPanel({
   onParamsChange,
   onRunSimulation,
   onRunFast,
-  onRunServer,
-  serverJob,
-  privateCache,
-  onPrivateCacheChange,
-  onCancelServerJob,
-  onDownloadServerJob,
-  onOpenJobHistory,
   isRunning,
+  layoutPending = false,
   user,
   onSaveGraphToAccount,
   saveGraphState,
   onOpenSavedGraphs,
   className = '',
 }) {
-  const [graphTitle, setGraphTitle] = React.useState('');
+  const [graphTitle, setGraphTitle] = useState('');
+  const [dragActive, setDragActive] = useState(false);
+  const fileInputRef = useRef(null);
 
   const needsSource = ['bfs', 'dfs', 'dijkstra', 'bellman_ford', 'prim', 'hamilton', 'auto_sp'].includes(
     algorithmId
@@ -46,16 +45,69 @@ export default function ControlPanel({
   const needsTarget = ['bfs', 'dfs', 'dijkstra', 'bellman_ford', 'auto_sp'].includes(algorithmId);
   const showDfsMode = algorithmId === 'dfs';
 
+  const isLargeMode = Boolean(largeGraph);
+  const isConfigLocked = Boolean(largeGraph && !largeGraph.hasLocalFile);
+
   const report = graph?.normalizationReport;
   const activeLabels = displayLabels ?? graph?.displayLabels ?? null;
-  const hasDisplayLabels = Boolean(activeLabels && graph?.n > 0);
+  const hasDisplayLabels = Boolean(!isLargeMode && activeLabels && graph?.n > 0);
   const vertexIds = hasDisplayLabels
     ? Array.from({ length: graph.n }, (_, idx) => idx + 1)
     : [];
   const isDirty =
-    Boolean(graph) &&
-    (rawInput !== graph.rawInput || directed !== graph.directed || weighted !== graph.weighted);
-  const normalizationText = formatNormalizationNotice(report);
+    Boolean(!isLargeMode && !layoutPending && graph) && rawInput !== graph.rawInput;
+  const normalizationText = !isLargeMode ? formatNormalizationNotice(report) : '';
+
+  const handleTriggerFileBrowse = () => {
+    if (onRequestUploadClick && onRequestUploadClick() === false) {
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
+  const handleFileChange = (e) => {
+    const picked = e.target.files?.[0];
+    e.target.value = '';
+    if (!picked) return;
+    onSelectUploadFile?.(picked);
+  };
+
+  const isFileDragEvent = (e) =>
+    Array.from(e.dataTransfer?.types || []).includes('Files');
+
+  const handleDragOver = (e) => {
+    if (!isFileDragEvent(e) || uploadingFile) return;
+    e.preventDefault();
+    if (!dragActive) setDragActive(true);
+  };
+
+  const handleDragLeave = (e) => {
+    if (e.currentTarget.contains(e.relatedTarget)) return;
+    setDragActive(false);
+  };
+
+  const handleDrop = (e) => {
+    if (!isFileDragEvent(e) || uploadingFile) return;
+    e.preventDefault();
+    setDragActive(false);
+    if (onRequestUploadClick && onRequestUploadClick() === false) {
+      return;
+    }
+    const dropped = e.dataTransfer?.files?.[0];
+    if (dropped) {
+      onSelectUploadFile?.(dropped);
+    }
+  };
+
+  const autoResolvedTarget =
+    graph ||
+    (largeGraph
+      ? {
+          weighted: largeGraph.weighted,
+          hasNegativeEdge: Boolean(largeGraph.hasNegativeEdge),
+          edges: [],
+        }
+      : null);
 
   return (
     <aside className={`panel-card control-panel ${className}`}>
@@ -72,6 +124,7 @@ export default function ControlPanel({
             <input
               type="checkbox"
               checked={directed}
+              disabled={isConfigLocked || uploadingFile}
               onChange={(e) => onDirectedChange(e.target.checked)}
             />
             <span>{VI.graphTypes.directed}</span>
@@ -80,70 +133,148 @@ export default function ControlPanel({
             <input
               type="checkbox"
               checked={weighted}
+              disabled={isConfigLocked || uploadingFile}
               onChange={(e) => onWeightedChange(e.target.checked)}
             />
             <span>{VI.graphTypes.weighted}</span>
           </label>
         </div>
+        {isConfigLocked && (
+          <div className="muted-note">
+            Thuộc tính cố định theo đồ thị lớn đã lưu. Bấm &quot;Nhập tay mới&quot; hoặc &quot;Tải file&quot; để thay đổi.
+          </div>
+        )}
       </div>
 
       {/* 2. Nhập dữ liệu */}
-      <div className="cp-section">
+      <div
+        className={`cp-section ${dragActive ? 'dropzone-active' : ''}`}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
         <div className="cp-section-header">
           <div className="cp-heading">
             <span className="cp-step-num" aria-hidden="true">2</span>
             <h2 className="section-title">Nhập dữ liệu</h2>
           </div>
-          <div className="row-wrap" style={{ gap: 5, flexWrap: 'nowrap', flexShrink: 0 }}>
-            <button
-              type="button"
-              className="btn-sm"
-              onClick={onUseExample}
-              title="Dùng ví dụ theo loại đồ thị đã chọn"
-            >
-              Ví dụ
-            </button>
+          <div className="row-wrap" style={{ gap: 6 }}>
             <button
               type="button"
               className="btn-sm secondary-soft"
+              style={{ whiteSpace: 'nowrap' }}
+              disabled={uploadingFile}
               onClick={onOpenGenerator}
-              title="Sinh đồ thị mẫu hoặc benchmark"
+              title="Sinh đồ thị ngẫu nhiên theo số đỉnh và số cạnh"
             >
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M12 3v3m0 12v3M3 12h3m12 0h3m-2.6-6.4-2.1 2.1M8.7 15.3l-2.1 2.1m0-11.8 2.1 2.1m6.6 6.6 2.1 2.1" />
               </svg>
               Sinh mẫu
             </button>
+            <button
+              type="button"
+              className="btn-sm secondary-soft"
+              style={{ whiteSpace: 'nowrap' }}
+              disabled={uploadingFile}
+              onClick={handleTriggerFileBrowse}
+              title={
+                user
+                  ? 'Tải file đồ thị (.txt, .csv, .json — hỗ trợ tới 25 MB / 100.000 đỉnh)'
+                  : 'Đăng nhập để mở khóa tải file dữ liệu (.txt, .csv, .json)'
+              }
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="17 8 12 3 7 8" />
+                <line x1="12" y1="3" x2="12" y2="15" />
+              </svg>
+              {uploadingFile ? 'Đang tải...' : 'Tải file'}
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".txt,.csv,.json"
+              hidden
+              style={{ display: 'none' }}
+              onChange={handleFileChange}
+            />
           </div>
         </div>
 
-        <div className="editor-meta-bar">
-          <span className="muted-note">Tối đa 200 đỉnh • 1.000 cạnh</span>
-          {isDirty && <span className="dirty-pill">Chưa nạp thay đổi</span>}
-        </div>
+        {isLargeMode ? (
+          <div className="large-input-card" role="status">
+            <div style={{ fontWeight: 700, fontSize: '0.9rem', color: '#1e3a8a' }}>
+              {largeGraph.title}
+            </div>
+            <div className="saved-item-chips">
+              <span className="mini-tag">
+                {largeGraph.vertexCount.toLocaleString('vi-VN')} đỉnh
+              </span>
+              <span className="mini-tag">
+                {largeGraph.edgeCount.toLocaleString('vi-VN')} cạnh
+              </span>
+              <span className="mini-tag">
+                {directed ? 'Có hướng' : 'Vô hướng'}
+              </span>
+              <span className="mini-tag">
+                {weighted ? 'Có trọng số' : 'Không trọng số'}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn-sm"
+              disabled={isRunning || uploadingFile}
+              onClick={onClearLargeGraph}
+            >
+              Nhập tay mới
+            </button>
+          </div>
+        ) : (
+          <>
+            {isDirty && (
+              <div className="editor-meta-bar" style={{ justifyContent: 'flex-end' }}>
+                <span className="dirty-pill">Chưa nạp thay đổi</span>
+              </div>
+            )}
 
-        <textarea
-          className="graph-input"
-          aria-label="Danh sách đỉnh và cạnh"
-          value={rawInput}
-          onChange={(e) => onRawInputChange(e.target.value)}
-          placeholder={weighted ? '4 4\n1 2 4\n2 3 -2' : '4 4\n1 2\n2 3'}
-        />
+            <textarea
+              className="graph-input"
+              aria-label="Danh sách đỉnh và cạnh"
+              value={rawInput}
+              onChange={(e) => onRawInputChange(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  onApplyInput?.();
+                }
+              }}
+              placeholder={
+                weighted
+                  ? 'A B 4\nB C -2\nA C 7\n(hoặc nhập n m, CSV, JSON)'
+                  : 'A B\nB C\nC D\n(hoặc nhập n m, CSV, JSON)'
+              }
+            />
 
-        <button type="button" className="primary" onClick={onApplyInput}>
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <polyline points="23 4 23 10 17 10" />
-            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-          </svg>
-          Nạp &amp; Vẽ đồ thị
-        </button>
+            <button type="button" className="primary" disabled={uploadingFile} onClick={onApplyInput}>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <polyline points="23 4 23 10 17 10" />
+                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+              </svg>
+              Nạp &amp; Vẽ đồ thị
+            </button>
+          </>
+        )}
 
         {parseError && (
           <div className="alert-box alert-error" role="alert">
-            <strong>Lỗi tại dòng {parseError.line ?? '?'}:</strong> {parseError.reason}
-            <div className="muted-note" style={{ color: '#7f1d1d', marginTop: 4 }}>
-              Cách sửa: {parseError.suggestion}
-            </div>
+            <strong>{parseError.line ? `Lỗi tại dòng ${parseError.line}:` : 'Thông báo:'}</strong>{' '}
+            {parseError.reason}
+            {parseError.suggestion && (
+              <div className="muted-note" style={{ color: '#7f1d1d', marginTop: 4 }}>
+                Cách sửa: {parseError.suggestion}
+              </div>
+            )}
           </div>
         )}
 
@@ -153,7 +284,7 @@ export default function ControlPanel({
           </div>
         )}
 
-        {user ? (
+        {user && !isLargeMode && (
           <div className="account-save-box">
             <div className="row-wrap" style={{ justifyContent: 'space-between' }}>
               <span className="subcard-title">
@@ -171,7 +302,7 @@ export default function ControlPanel({
             <div className="row-wrap" style={{ gap: 6 }}>
               <input
                 type="text"
-                placeholder="Tên đồ thị (vd: Bài tập Dijkstra)"
+                placeholder="Tên đồ thị"
                 value={graphTitle}
                 onChange={(e) => setGraphTitle(e.target.value)}
                 onKeyDown={async (e) => {
@@ -209,10 +340,6 @@ export default function ControlPanel({
               </div>
             )}
           </div>
-        ) : (
-          <div className="muted-note">
-            Chế độ Khách: chạy trực tiếp trên trình duyệt (đăng nhập để lưu và mở lại đồ thị).
-          </div>
         )}
       </div>
 
@@ -241,10 +368,10 @@ export default function ControlPanel({
           <option value="hamilton">{VI.algorithms.hamilton}</option>
         </select>
 
-        {algorithmId === 'auto_sp' && graph && (
+        {algorithmId === 'auto_sp' && autoResolvedTarget && (
           <div className="auto-algo-badge" role="status" aria-live="polite">
             <span>Tự động chọn:</span>
-            <strong>{VI.algorithms[resolveAlgorithmId('auto_sp', graph)]}</strong>
+            <strong>{VI.algorithms[resolveAlgorithmId('auto_sp', autoResolvedTarget)]}</strong>
           </div>
         )}
 
@@ -268,7 +395,14 @@ export default function ControlPanel({
             {needsSource && !(showDfsMode && params.dfsMode === 'cycle') && (
               <label className="field-label">
                 Đỉnh nguồn (s)
-                {hasDisplayLabels ? (
+                {isLargeMode ? (
+                  <input
+                    type="text"
+                    placeholder="VD: 1 hoặc tên đỉnh"
+                    value={params.source ?? '1'}
+                    onChange={(e) => onParamsChange({ ...params, source: e.target.value })}
+                  />
+                ) : hasDisplayLabels ? (
                   <select
                     aria-label="Đỉnh nguồn (s)"
                     value={String(params.source ?? 1)}
@@ -294,7 +428,14 @@ export default function ControlPanel({
             {needsTarget && !(showDfsMode && params.dfsMode !== 'path') && (
               <label className="field-label">
                 Đỉnh đích (t, tùy chọn)
-                {hasDisplayLabels ? (
+                {isLargeMode ? (
+                  <input
+                    type="text"
+                    placeholder="Trống = duyệt"
+                    value={params.target ?? ''}
+                    onChange={(e) => onParamsChange({ ...params, target: e.target.value })}
+                  />
+                ) : hasDisplayLabels ? (
                   <select
                     aria-label="Đỉnh đích (t, tùy chọn)"
                     value={
@@ -331,122 +472,67 @@ export default function ControlPanel({
           </div>
         )}
 
-        <div className="row-2">
-          <button
-            type="button"
-            className="primary"
-            disabled={isRunning || !graph}
-            onClick={onRunSimulation}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-              <polygon points="6 4 20 12 6 20 6 4" />
-            </svg>
-            Chạy mô phỏng
-          </button>
-          <button type="button" disabled={isRunning || !graph} onClick={onRunFast}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
-            </svg>
-            Chạy nhanh
-          </button>
-        </div>
+        {isLargeMode ? (
+          <div className="row-2">
+            <button
+              type="button"
+              disabled
+              title="Chỉ hỗ trợ diễn hoạt từng bước cho đồ thị ≤ 200 đỉnh • 1.000 cạnh"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <polygon points="6 4 20 12 6 20 6 4" />
+              </svg>
+              Chạy mô phỏng
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={isRunning || uploadingFile}
+              onClick={onRunFast}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+              </svg>
+              {isRunning ? 'Đang xử lý...' : 'Chạy thuật toán'}
+            </button>
+          </div>
+        ) : (
+          <div className="row-2">
+            <button
+              type="button"
+              className="primary"
+              disabled={isRunning || uploadingFile || !graph}
+              onClick={onRunSimulation}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <polygon points="6 4 20 12 6 20 6 4" />
+              </svg>
+              Chạy mô phỏng
+            </button>
+            <button
+              type="button"
+              disabled={isRunning || uploadingFile || !graph}
+              onClick={onRunFast}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+              </svg>
+              Chạy nhanh
+            </button>
+          </div>
+        )}
 
-        <button type="button" disabled={isRunning || !graph} onClick={onOpenCompare}>
+        <button
+          type="button"
+          disabled={isRunning || uploadingFile || (!graph && !isLargeMode)}
+          onClick={onOpenCompare}
+        >
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <rect x="3" y="3" width="7" height="18" rx="1" />
             <rect x="14" y="3" width="7" height="18" rx="1" />
           </svg>
           So sánh 2 thuật toán
         </button>
-
-        {user && (
-          <div className="account-save-box">
-            <div className="row-wrap" style={{ justifyContent: 'space-between' }}>
-              <span className="subcard-title">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <rect x="2" y="2" width="20" height="8" rx="2" ry="2" />
-                  <rect x="2" y="14" width="20" height="8" rx="2" ry="2" />
-                  <line x1="6" y1="6" x2="6.01" y2="6" />
-                  <line x1="6" y1="18" x2="6.01" y2="18" />
-                </svg>
-                Thực thi trên Máy chủ
-              </span>
-              <button type="button" className="link-btn" onClick={onOpenJobHistory}>
-                Lịch sử chạy →
-              </button>
-            </div>
-
-            <div className="row-2">
-              <button
-                type="button"
-                className="secondary-soft"
-                disabled={isRunning || !rawInput.trim() || serverJob?.submitting}
-                onClick={onRunServer}
-              >
-                {serverJob?.submitting ? 'Đang gửi...' : 'Chạy Server'}
-              </button>
-              <button type="button" onClick={onOpenLargeUpload}>
-                Tải file lớn
-              </button>
-            </div>
-
-            <label className="inline-toggle" style={{ fontSize: '0.78rem' }}>
-              <input
-                type="checkbox"
-                checked={Boolean(privateCache)}
-                onChange={(e) => onPrivateCacheChange?.(e.target.checked)}
-              />
-              Cache riêng tư (chỉ tài khoản này)
-            </label>
-
-            {serverJob?.error && (
-              <div className="alert-box alert-error" role="alert">
-                {serverJob.error}
-              </div>
-            )}
-
-            {serverJob?.job && (
-              <div className="server-job-status">
-                <div className="row-wrap" style={{ justifyContent: 'space-between' }}>
-                  <span className="row-wrap" style={{ gap: 5, fontSize: '0.8rem', fontWeight: 600 }}>
-                    <span>Server:</span>
-                    <span className={`job-pill job-pill-${serverJob.job.status}`}>
-                      {serverJob.job.status}
-                    </span>
-                    {serverJob.job.cacheHit && (
-                      <span className="job-pill job-pill-CACHE">Cache Hit</span>
-                    )}
-                  </span>
-                  {(serverJob.job.status === 'PENDING' || serverJob.job.status === 'RUNNING') && (
-                    <button
-                      type="button"
-                      className="btn-sm danger-outline"
-                      disabled={Boolean(serverJob.actionBusy)}
-                      onClick={() => onCancelServerJob?.(serverJob.job.id)}
-                    >
-                      Hủy
-                    </button>
-                  )}
-                  {serverJob.job.status === 'COMPLETED' && serverJob.job.artifactAvailable && (
-                    <button
-                      type="button"
-                      className="btn-sm primary"
-                      disabled={Boolean(serverJob.actionBusy)}
-                      onClick={() => onDownloadServerJob?.(serverJob.job.id)}
-                    >
-                      Tải JSON
-                    </button>
-                  )}
-                </div>
-                {serverJob.job.errorMessage && (
-                  <div className="muted-note" style={{ color: '#b91c1c' }}>
-                    {serverJob.job.errorMessage}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
       </div>
     </aside>
   );

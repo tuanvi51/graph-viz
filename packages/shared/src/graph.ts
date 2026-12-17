@@ -30,9 +30,11 @@ export interface UserGraphSummaryDto {
   inputFormat: 'TXT_EDGE_LIST' | 'CSV' | 'JSON';
   directed: boolean;
   weighted: boolean;
+  hasNegativeEdge?: boolean;
   vertexCount: number;
   edgeCount: number;
   sizeBytes: number;
+  firstVertexLabel?: string;
   createdAt: string;
   updatedAt: string;
 }

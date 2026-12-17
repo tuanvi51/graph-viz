@@ -13,8 +13,19 @@ export default function PlayerBar({
   onReset,
   onRerun,
   onCancelRun,
+  onSeekStep,
   historyTruncated,
+  hiddenOrLocked = false,
+  lockedReason = 'Đồ thị lớn chạy chế độ tốc độ cao — không ghi bước trung gian.',
 }) {
+  if (hiddenOrLocked) {
+    return (
+      <div className="panel-card player-bar player-bar-locked" role="status">
+        <span className="muted-note">{lockedReason}</span>
+      </div>
+    );
+  }
+
   const hasSteps = totalSteps > 0;
   const progressPercent = hasSteps ? Math.min(100, Math.round((currentStep / totalSteps) * 100)) : 0;
 
@@ -125,15 +136,18 @@ export default function PlayerBar({
       </div>
 
       {hasSteps && (
-        <div
-          className="player-progress-track"
-          role="progressbar"
-          aria-label="Tiến độ mô phỏng từng bước"
-          aria-valuemin={0}
-          aria-valuemax={totalSteps}
-          aria-valuenow={currentStep}
-        >
-          <div className="player-progress-fill" style={{ width: `${progressPercent}%` }} />
+        <div className="player-scrubber-wrap">
+          <input
+            type="range"
+            className="player-scrubber"
+            min={0}
+            max={totalSteps}
+            step={1}
+            value={currentStep}
+            style={{ '--scrub-pct': `${progressPercent}%` }}
+            onChange={(e) => onSeekStep?.(Number(e.target.value))}
+            aria-label="Tua nhanh bước mô phỏng"
+          />
         </div>
       )}
     </div>

@@ -213,6 +213,7 @@ export class GraphsController {
       const directed = parseBoolField(fields.directed, false);
       const weighted = parseBoolField(fields.weighted, false);
       const zeroIndexed = parseBoolField(fields.zeroIndexed, false);
+      const preferExplicitFlags = parseBoolField(fields.preferExplicitFlags, false);
 
       const graph = await this.graphsService.saveGraphFromUploadedFile({
         userId: req.user!.id,
@@ -223,6 +224,7 @@ export class GraphsController {
         directed,
         weighted,
         zeroIndexed,
+        preferExplicitFlags,
       });
 
       sendSuccess(res, { graph }, 201);

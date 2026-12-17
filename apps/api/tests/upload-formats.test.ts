@@ -474,6 +474,79 @@ describe('V2: Streaming Upload, Hygiene, Formats, Label Snapshots, CSR Preview, 
       await s3Queue.shutdown(2000);
     }
   });
+
+  it('accepts string vertex labels and 0-indexed labels in POST /api/v1/jobs and GET /api/v1/jobs/:id/pair', async () => {
+    const token = await register('labeledjob@example.com', 'Labeled Job');
+    const saveRes = await request(ctx.app)
+      .post('/api/v1/graphs')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        title: 'Vietnam Cities',
+        rawInput: 'HaNoi HaiPhong 100\nHaiPhong QuangNinh 50',
+        directed: true,
+        weighted: true,
+      });
+    expect(saveRes.status).toBe(201);
+    const graphId = saveRes.body.data.graph.id as string;
+
+    const dijkstraJob = await request(ctx.app)
+      .post('/api/v1/jobs')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        graphId,
+        algorithmId: 'dijkstra',
+        params: { source: 'HaNoi', target: 'QuangNinh' },
+      });
+    expect(dijkstraJob.status).toBe(202);
+    const doneDijkstra = await waitForTerminal(ctx.app, token, dijkstraJob.body.data.job.id);
+    expect(doneDijkstra.status).toBe('COMPLETED');
+    expect(doneDijkstra.summaryJson.summaryParams.path).toBe('HaNoi → HaiPhong → QuangNinh');
+
+    const floydJob = await request(ctx.app)
+      .post('/api/v1/jobs')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        graphId,
+        algorithmId: 'floyd_warshall',
+        params: {},
+      });
+    expect(floydJob.status).toBe(202);
+    const doneFloyd = await waitForTerminal(ctx.app, token, floydJob.body.data.job.id);
+    expect(doneFloyd.status).toBe('COMPLETED');
+
+    const pairRes = await request(ctx.app)
+      .get(`/api/v1/jobs/${doneFloyd.id}/pair?u=HaNoi&v=QuangNinh`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(pairRes.status).toBe(200);
+    expect(pairRes.body.data.pair.ok).toBe(true);
+    expect(pairRes.body.data.pair.costLabel).toBe('150');
+    expect(pairRes.body.data.pair.pathVerticesLabeled).toEqual(['HaNoi', 'HaiPhong', 'QuangNinh']);
+
+    // Also test 0-indexed labels ('0' must resolve via labelMap before 1..n check)
+    const zeroGraph = await request(ctx.app)
+      .post('/api/v1/graphs')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        title: 'Zero Indexed',
+        rawInput: '0 1 10\n1 2 20',
+        directed: true,
+        weighted: true,
+      });
+    expect(zeroGraph.status).toBe(201);
+    const zeroJob = await request(ctx.app)
+      .post('/api/v1/jobs')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        graphId: zeroGraph.body.data.graph.id,
+        algorithmId: 'dijkstra',
+        params: { source: '0', target: '2' },
+      });
+    expect(zeroJob.status).toBe(202);
+    const doneZero = await waitForTerminal(ctx.app, token, zeroJob.body.data.job.id);
+    expect(doneZero.status).toBe('COMPLETED');
+    expect(doneZero.summaryJson.totalWeightLabel).toBe('30');
+    expect(doneZero.summaryJson.summaryParams.path).toBe('0 → 1 → 2');
+  });
 });
 
 async function registerOnApp(app: TestContext['app'], email: string, name: string) {

@@ -60,7 +60,10 @@ export function startRunnerTask({
   limits = LIMITS,
   transport,
   scheduler,
-  now = () => Date.now(),
+  now = () =>
+    typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now(),
   externalSignal = null,
 }) {
   const abortController = new AbortController();
@@ -117,6 +120,7 @@ export function startRunnerTask({
     opsSinceYield: 0,
   };
 
+  const runStartMs = now();
   let iterator;
   try {
     iterator = algorithm.run(graph, params, context);
@@ -174,11 +178,18 @@ export function startRunnerTask({
         if (next.done) {
           flushChunk(chunk);
           stopped = true;
+          const finalValue =
+            next.value && typeof next.value === 'object' && next.value.computeMs === undefined
+              ? {
+                  ...next.value,
+                  computeMs: Number(Math.max(0, now() - runStartMs).toFixed(2)),
+                }
+              : next.value;
           transport.postMessage({
             type: 'done',
             runId,
             historyTruncated,
-            result: next.value,
+            result: finalValue,
           });
           return;
         }

@@ -133,12 +133,16 @@ function parseOptionalVertexParam(rawValue, zeroIndexed, fallback) {
   if (rawValue === undefined || rawValue === null) return fallback;
   const trimmed = String(rawValue).trim();
   if (trimmed === '') return fallback;
-  if (/^-?\d+$/.test(trimmed)) {
-    const num = Number(trimmed);
-    return zeroIndexed ? num + 1 : num;
+  if (zeroIndexed && /^-?\d+$/.test(trimmed)) {
+    return Number(trimmed) + 1;
   }
-  const num = Number(trimmed);
-  return Number.isFinite(num) ? num : trimmed;
+  if (/^[1-9]\d*$/.test(trimmed)) {
+    const asNum = Number(trimmed);
+    if (Number.isSafeInteger(asNum) && asNum <= 100_000) {
+      return asNum;
+    }
+  }
+  return trimmed;
 }
 
 /**

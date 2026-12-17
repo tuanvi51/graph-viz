@@ -24,21 +24,37 @@ export const JOB_STATUSES = [
 export type AlgorithmId = (typeof ALGORITHM_IDS)[number];
 export type JobStatusDto = (typeof JOB_STATUSES)[number];
 
-function strictIntVertexSchema(max: number) {
-  return z.preprocess((v) => {
-    if (typeof v === 'number') return v;
-    if (typeof v === 'string') {
-      const trimmed = v.trim();
-      if (/^\d+$/.test(trimmed)) return Number(trimmed);
-    }
-    return v;
-  }, z.number().int().min(1).max(max));
+function vertexRefSchema(max: number) {
+  return z.preprocess(
+    (v) => {
+      if (typeof v === 'number') return v;
+      if (typeof v === 'string') {
+        const trimmed = v.trim();
+        if (/^[1-9]\d*$/.test(trimmed)) {
+          const asNum = Number(trimmed);
+          if (Number.isSafeInteger(asNum) && asNum <= max) return asNum;
+        }
+        return trimmed;
+      }
+      return v;
+    },
+    z.union([
+      z.number().int().min(1).max(max),
+      z
+        .string()
+        .min(1)
+        .max(128)
+        .refine((s) => !/^-\d+$/.test(s) && !/^-?\d+\.\d+$/.test(s), {
+          message: 'Đỉnh không hợp lệ',
+        }),
+    ])
+  );
 }
 
 function optionalVertexSchema(max = 100_000) {
   return z.preprocess(
     (v) => (v === '' || v === null || v === undefined ? undefined : v),
-    strictIntVertexSchema(max).optional()
+    vertexRefSchema(max).optional()
   );
 }
 
@@ -96,8 +112,8 @@ export const downloadFormatSchema = z.object({
 });
 
 export const pairQuerySchema = z.object({
-  u: strictIntVertexSchema(1_000),
-  v: strictIntVertexSchema(1_000),
+  u: vertexRefSchema(1_000),
+  v: vertexRefSchema(1_000),
 });
 
 export interface PairQueryResultDto {

@@ -15,6 +15,7 @@ export async function uploadUserGraphFile({
   directed,
   weighted,
   zeroIndexed,
+  preferExplicitFlags = false,
 }) {
   const form = new FormData();
   form.append('file', file);
@@ -23,6 +24,7 @@ export async function uploadUserGraphFile({
   form.append('directed', String(Boolean(directed)));
   form.append('weighted', String(Boolean(weighted)));
   form.append('zeroIndexed', String(Boolean(zeroIndexed)));
+  if (preferExplicitFlags) form.append('preferExplicitFlags', 'true');
 
   const { data } = await apiRequest('/graphs/upload', {
     method: 'POST',

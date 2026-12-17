@@ -51,7 +51,7 @@ export class JobsController {
 
   pair = async (req: Request, res: Response): Promise<void> => {
     const { id } = req.validated!.params as { id: string };
-    const { u, v } = req.validated!.query as { u: number; v: number };
+    const { u, v } = req.validated!.query as { u: number | string; v: number | string };
     const pair = await this.jobsService.queryFloydPair(req.user!.id, id, u, v);
     sendSuccess(res, { pair }, 200);
   };

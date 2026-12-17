@@ -1,71 +1,172 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { generateSampleGraph } from '@prj/graph-core/generator';
 import { LIMITS } from '../config/limits.js';
 import { useModalDialog } from '../utils/useModalDialog.js';
 
-export default function GraphGeneratorModal({ isOpen, onClose, onApplyGenerated }) {
-  const [type, setType] = useState('random_sparse');
-  const [n, setN] = useState(12);
-  const [directed, setDirected] = useState(false);
-  const [weighted, setWeighted] = useState(true);
-  const [seed, setSeed] = useState(42);
+const MAX_SERVER_VERTICES = 100_000;
+const MAX_SERVER_EDGES = 500_000;
+
+export function getMaxGeneratorVertices(type) {
+  if (type === 'random_dense') {
+    return 62_000;
+  }
+  return MAX_SERVER_VERTICES;
+}
+
+export function getMaxGeneratorEdges(n, directed = false) {
+  const numN = Number(n);
+  if (!Number.isInteger(numN) || numN < 2) return 0;
+  const maxSimple = directed ? numN * (numN - 1) : Math.floor((numN * (numN - 1)) / 2);
+  return Math.min(MAX_SERVER_EDGES, maxSimple);
+}
+
+function suggestDefaultEdges(numN, directed) {
+  const maxM = getMaxGeneratorEdges(numN, directed);
+  if (maxM <= 0) return 0;
+  return Math.min(maxM, Math.max(numN - 1, Math.round(numN * 1.5)));
+}
+
+export default function GraphGeneratorModal({
+  isOpen,
+  onClose,
+  onApplyGenerated,
+  directed = false,
+  weighted = true,
+  user = null,
+  onRequireAuth,
+}) {
+  const [n, setN] = useState(8);
+  const [m, setM] = useState(() => suggestDefaultEdges(8, directed));
+  const [mManuallyEdited, setMManuallyEdited] = useState(false);
+  const [applying, setApplying] = useState(false);
   const [error, setError] = useState('');
   const dialogRef = useRef(null);
-  const typeSelectRef = useRef(null);
+  const nInputRef = useRef(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setError('');
+      setM((prevM) => {
+        const curN = Number(n);
+        if (!Number.isInteger(curN) || curN < 2) return prevM;
+        const maxM = getMaxGeneratorEdges(curN, directed);
+        if (!mManuallyEdited) return suggestDefaultEdges(curN, directed);
+        return Math.min(maxM, Math.max(0, Number(prevM) || 0));
+      });
+    }
+  }, [isOpen, directed]);
 
   useModalDialog({
     isOpen,
     onClose,
     dialogRef,
-    initialFocusRef: typeSelectRef,
+    initialFocusRef: nInputRef,
+    closeDisabled: applying,
   });
 
   if (!isOpen) return null;
 
-  const handleGenerateToCanvas = async () => {
+  const numN = Number(n);
+  const validN = Number.isInteger(numN) && numN >= 2 && numN <= MAX_SERVER_VERTICES;
+  const maxAllowedM = validN ? getMaxGeneratorEdges(numN, directed) : MAX_SERVER_EDGES;
+
+  const handleChangeN = (rawVal) => {
+    setN(rawVal);
     setError('');
-    const numN = Number(n);
-    if (!Number.isInteger(numN) || numN < 2 || numN > 200) {
-      setError('Để vẽ trực tiếp lên canvas, số đỉnh n phải từ 2 đến 200. Với đồ thị lớn hơn, hãy bấm "Tải file .txt".');
+    const nextN = Number(rawVal);
+    if (Number.isInteger(nextN) && nextN >= 2 && nextN <= MAX_SERVER_VERTICES) {
+      const nextMaxM = getMaxGeneratorEdges(nextN, directed);
+      if (!mManuallyEdited) {
+        setM(suggestDefaultEdges(nextN, directed));
+      } else if (Number(m) > nextMaxM) {
+        setM(nextMaxM);
+      }
+    }
+  };
+
+  const handleChangeM = (rawVal) => {
+    setM(rawVal);
+    setMManuallyEdited(true);
+    setError('');
+  };
+
+  const validateBounds = () => {
+    if (!validN) {
+      setError(`Số đỉnh n phải là số nguyên từ 2 đến ${MAX_SERVER_VERTICES.toLocaleString('vi-VN')}.`);
+      return null;
+    }
+    const rawM = String(m).trim();
+    const numM = rawM === '' ? NaN : Number(rawM);
+    if (!Number.isInteger(numM) || numM < 0 || numM > maxAllowedM) {
+      setError(
+        `Với ${numN.toLocaleString('vi-VN')} đỉnh (${directed ? 'có hướng' : 'vô hướng'}), số cạnh m phải là số nguyên từ 0 đến ${maxAllowedM.toLocaleString('vi-VN')}.`
+      );
+      return null;
+    }
+    return { numN, numM };
+  };
+
+  const nextRandomSeed = () => ((Date.now() & 0x7fffffff) ^ Math.floor(Math.random() * 0x7fffffff)) || 42;
+
+  const handleGenerateToApp = async () => {
+    setError('');
+    const checked = validateBounds();
+    if (!checked) return;
+    const { numN: targetN, numM: targetM } = checked;
+
+    const exceedsCanvas = targetN > LIMITS.MAX_VERTICES || targetM > LIMITS.MAX_EDGES;
+    if (exceedsCanvas && !user) {
+      onClose();
+      onRequireAuth?.(
+        `Đồ thị mẫu (${targetN.toLocaleString('vi-VN')} đỉnh • ${targetM.toLocaleString('vi-VN')} cạnh) vượt ngưỡng 200 đỉnh • 1.000 cạnh của chế độ Khách. Vui lòng đăng nhập để nạp trực tiếp đồ thị lớn.`
+      );
       return;
     }
-    const generated = generateSampleGraph({
-      type,
-      n: numN,
-      directed,
-      weighted,
-      seed: Number(seed) || 42,
-    });
-    if (generated.m > LIMITS.MAX_EDGES) {
-      setError(`Đồ thị có ${generated.m} cạnh, vượt giới hạn canvas ${LIMITS.MAX_EDGES} cạnh. Hãy giảm số đỉnh hoặc tải file .txt.`);
-      return;
+
+    setApplying(true);
+    try {
+      const generated = generateSampleGraph({
+        n: targetN,
+        m: targetM,
+        directed,
+        weighted,
+        seed: nextRandomSeed(),
+      });
+
+      const ok = await onApplyGenerated({
+        ...generated,
+        type: `n${targetN}-m${generated.m}`,
+      });
+      if (!ok) {
+        setError('Không thể nạp đồ thị mẫu vào ứng dụng.');
+        return;
+      }
+      onClose();
+    } catch (err) {
+      setError(err?.message || 'Không thể khởi tạo đồ thị mẫu.');
+    } finally {
+      setApplying(false);
     }
-    if (!(await onApplyGenerated(generated))) {
-      setError('Không thể nạp đồ thị lên canvas.');
-      return;
-    }
-    onClose();
   };
 
   const handleDownloadTxt = () => {
     setError('');
-    const numN = Number(n);
-    if (!Number.isInteger(numN) || numN < 2 || numN > 100000) {
-      setError('Số đỉnh n phải trong khoảng 2..100000.');
-      return;
-    }
+    const checked = validateBounds();
+    if (!checked) return;
+    const { numN: targetN, numM: targetM } = checked;
+
     const generated = generateSampleGraph({
-      type,
-      n: numN,
+      n: targetN,
+      m: targetM,
       directed,
       weighted,
-      seed: Number(seed) || 42,
+      seed: nextRandomSeed(),
     });
     const blob = new Blob([generated.rawInput], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `generated-${type}-n${numN}.txt`;
+    a.download = `graph-${targetN}v-${generated.m}e.txt`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -77,7 +178,7 @@ export default function GraphGeneratorModal({ isOpen, onClose, onApplyGenerated 
       className="modal-backdrop"
       role="presentation"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !applying) onClose();
       }}
     >
       <div
@@ -96,13 +197,14 @@ export default function GraphGeneratorModal({ isOpen, onClose, onApplyGenerated 
           </div>
           <div className="pro-modal-title-group">
             <h2 id="gen-modal-title" className="pro-modal-title">
-              Sinh đồ thị mẫu / Benchmark
+              Sinh đồ thị mẫu
             </h2>
-            <p className="pro-modal-subtitle">
-              Tạo nhanh cấu trúc đồ thị chuẩn lên khung vẽ hoặc xuất file lớn để kiểm thử hiệu năng.
-            </p>
+            <div className="saved-item-chips" style={{ marginTop: 4 }}>
+              <span className="mini-tag">{directed ? 'Có hướng' : 'Vô hướng'}</span>
+              <span className="mini-tag">{weighted ? 'Có trọng số' : 'Không trọng số'}</span>
+            </div>
           </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Đóng">
+          <button type="button" className="icon-btn" disabled={applying} onClick={onClose} aria-label="Đóng">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <line x1="18" y1="6" x2="6" y2="18" />
               <line x1="6" y1="6" x2="18" y2="18" />
@@ -111,55 +213,41 @@ export default function GraphGeneratorModal({ isOpen, onClose, onApplyGenerated 
         </div>
 
         <div className="field-group" style={{ gap: 12 }}>
-          <label className="field-label">
-            Cấu trúc đồ thị mẫu
-            <select ref={typeSelectRef} value={type} onChange={(e) => setType(e.target.value)}>
-              <option value="random_sparse">Ngẫu nhiên thưa (~2n cạnh)</option>
-              <option value="random_dense">Ngẫu nhiên dày (~8n cạnh)</option>
-              <option value="tree">Cây liên thông (Tree)</option>
-              <option value="grid">Lưới 2 chiều (Grid)</option>
-              <option value="dag">Đồ thị có hướng phi chu trình (DAG)</option>
-              <option value="negative_weight_dag">DAG có trọng số âm</option>
-            </select>
-          </label>
-
           <div className="row-2">
             <label className="field-label">
-              Số đỉnh (n)
+              Số đỉnh (n ≤ {MAX_SERVER_VERTICES.toLocaleString('vi-VN')})
               <input
+                ref={nInputRef}
                 type="number"
                 min={2}
-                max={100000}
+                max={MAX_SERVER_VERTICES}
+                disabled={applying}
                 value={n}
-                onChange={(e) => setN(e.target.value)}
+                onChange={(e) => handleChangeN(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleGenerateToApp();
+                  }
+                }}
               />
             </label>
             <label className="field-label">
-              Seed ngẫu nhiên
+              Số cạnh (m ≤ {maxAllowedM.toLocaleString('vi-VN')})
               <input
                 type="number"
-                value={seed}
-                onChange={(e) => setSeed(e.target.value)}
+                min={0}
+                max={maxAllowedM}
+                disabled={applying}
+                value={m}
+                onChange={(e) => handleChangeM(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleGenerateToApp();
+                  }
+                }}
               />
-            </label>
-          </div>
-
-          <div className="row-2">
-            <label className={`toggle-chip ${directed ? 'is-checked' : ''}`}>
-              <input
-                type="checkbox"
-                checked={directed}
-                onChange={(e) => setDirected(e.target.checked)}
-              />
-              <span>Có hướng</span>
-            </label>
-            <label className={`toggle-chip ${weighted ? 'is-checked' : ''}`}>
-              <input
-                type="checkbox"
-                checked={weighted}
-                onChange={(e) => setWeighted(e.target.checked)}
-              />
-              <span>Có trọng số</span>
             </label>
           </div>
 
@@ -170,16 +258,21 @@ export default function GraphGeneratorModal({ isOpen, onClose, onApplyGenerated 
           )}
 
           <div className="row-2" style={{ marginTop: 4 }}>
-            <button type="button" className="primary" onClick={handleGenerateToCanvas}>
-              Nạp lên Canvas
+            <button
+              type="button"
+              className="primary"
+              disabled={applying}
+              onClick={handleGenerateToApp}
+            >
+              {applying ? 'Đang nạp đồ thị...' : 'Nạp đồ thị'}
             </button>
-            <button type="button" onClick={handleDownloadTxt}>
+            <button type="button" disabled={applying} onClick={handleDownloadTxt}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                 <polyline points="7 10 12 15 17 10" />
                 <line x1="12" y1="15" x2="12" y2="3" />
               </svg>
-              Tải file .txt
+              Tải mẫu .txt
             </button>
           </div>
         </div>

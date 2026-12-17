@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { LIMITS } from '../config/limits.js';
 import {
   deleteUserGraph,
   getUserGraphDetail,
@@ -12,9 +11,9 @@ export default function SavedGraphsDrawer({
   onClose,
   onLoadGraph,
   onDeleteGraph,
-  onRunServerGraph,
+  initialGraphs = [],
 }) {
-  const [graphs, setGraphs] = useState([]);
+  const [graphs, setGraphs] = useState(initialGraphs);
   const [nextCursor, setNextCursor] = useState(null);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -72,10 +71,6 @@ export default function SavedGraphsDrawer({
     setError('');
     try {
       const detail = await getUserGraphDetail(id);
-      if (detail.rawInput == null || detail.vertexCount > LIMITS.MAX_VERTICES || detail.edgeCount > LIMITS.MAX_EDGES) {
-        setError('Đồ thị này quá lớn để nạp lên canvas (200 đỉnh, 1000 cạnh). Dùng "Chạy trên server" để xử lý và xem preview.');
-        return;
-      }
       await onLoadGraph(detail);
       onClose();
     } catch (err) {
@@ -126,7 +121,7 @@ export default function SavedGraphsDrawer({
               Đồ thị đã lưu
             </h2>
             <p className="pro-modal-subtitle">
-              Quản lý các đồ thị cá nhân để nạp nhanh lên khung vẽ hoặc chạy trên máy chủ.
+              Quản lý các đồ thị cá nhân (nhỏ hoặc lớn) để mở nhanh vào luồng làm việc.
             </p>
           </div>
           <div className="pro-header-actions">
@@ -181,28 +176,17 @@ export default function SavedGraphsDrawer({
                       <span className="mini-tag">{item.edgeCount} cạnh</span>
                     </div>
                     <div className="muted-note" style={{ fontSize: '0.75rem' }}>
-                      Hash: <code>{item.graphHash.slice(0, 12)}…</code> •{' '}
                       {new Date(item.createdAt).toLocaleString('vi-VN')}
                     </div>
                   </div>
                   <div className="saved-item-actions">
-                    {onRunServerGraph && (
-                      <button
-                        type="button"
-                        className="btn-sm secondary-soft"
-                        disabled={deletingId === item.id}
-                        onClick={() => onRunServerGraph(item)}
-                      >
-                        Chạy trên server
-                      </button>
-                    )}
                     <button
                       type="button"
                       className="btn-sm primary"
                       disabled={openingId === item.id || deletingId === item.id}
                       onClick={() => handleOpen(item.id)}
                     >
-                      {openingId === item.id ? 'Đang mở...' : 'Mở lại'}
+                      {openingId === item.id ? 'Đang mở...' : 'Mở đồ thị'}
                     </button>
                     <button
                       type="button"

@@ -5,8 +5,16 @@ import { formatWeightUnits, parseStrictInt, parseWeightUnits } from '../graph/fi
 import { assertArrayBufferBudget } from '../compactGraph.js';
 import { canonicalizeGraph, serializeCanonicalGraph } from '../canonicalizer.js';
 
-function mapWeightedToken(weighted, token) {
+function mapWeightedToken(weighted, token, flexibleWeights = false) {
+  const hasToken = token !== undefined && token !== null && String(token).trim() !== '';
   if (!weighted) {
+    if (hasToken && flexibleWeights) {
+      const pw = parseWeightUnits(String(token));
+      if (!pw.ok) return pw;
+    }
+    return { ok: true, weightUnits: LIMITS.WEIGHT_SCALE, weightLabel: '1' };
+  }
+  if (!hasToken && flexibleWeights) {
     return { ok: true, weightUnits: LIMITS.WEIGHT_SCALE, weightLabel: '1' };
   }
   const pw = parseWeightUnits(token);
@@ -121,6 +129,8 @@ export async function parseGraphStream(lineIterable, options = {}) {
     directed = false,
     weighted = false,
     zeroIndexed = false,
+    flexibleWeights = false,
+    preferExplicitFlags = false,
     maxVertices = SERVER_LIMITS.ALGORITHMS.bfs.maxVertices,
     maxEdges = SERVER_LIMITS.ALGORITHMS.bfs.maxEdges,
     maxLineLength = SERVER_LIMITS.MAX_LINE_LENGTH,
@@ -139,11 +149,12 @@ export async function parseGraphStream(lineIterable, options = {}) {
     const rawLabeledEdges = [];
     const explicitVertices = new Set();
     let hasEdges = false;
+    let sawRootArrayItem = false;
     let lineNo = 1;
     let bytes = 0;
     const encoder = new TextEncoder();
     const parser = new JSONParser({
-      paths: ['$.edges', '$.edges.*', '$.vertices.*', '$.directed', '$.weighted'],
+      paths: ['$.*', '$.edges.*', '$.vertices.*', '$.nodes.*'],
       keepStack: false,
     });
     let previousToken;
@@ -154,30 +165,45 @@ export async function parseGraphStream(lineIterable, options = {}) {
       }
       previousToken = token;
     };
+    const pushRawJsonEdge = (value) => {
+      if (rawLabeledEdges.length >= maxEdges) throw new Error('Quá nhiều cạnh');
+      if (!Array.isArray(value) && (!value || typeof value !== 'object')) {
+        throw new Error('Cạnh JSON không hợp lệ');
+      }
+      const [u, v, weight] = Array.isArray(value)
+        ? value
+        : [value.u ?? value.source ?? value.from, value.v ?? value.target ?? value.to, value.w ?? value.weight];
+      const uLabel = normalizeJsonVertexLabel(u);
+      const vLabel = normalizeJsonVertexLabel(v);
+      if (uLabel === null || vLabel === null) throw new Error('Nhãn đỉnh cạnh trong JSON không hợp lệ');
+      rawLabeledEdges.push({ uLabel, vLabel, weightUnits: weight });
+    };
     parser.onValue = ({ key, parent, value, stack }) => {
       if (stack.length === 1) {
+        if (Array.isArray(parent)) {
+          sawRootArrayItem = true;
+          hasEdges = true;
+          pushRawJsonEdge(value);
+          parent.length = 0;
+          return;
+        }
         if (key === 'edges') hasEdges = Array.isArray(value);
-        if (key === 'directed') effDirected = Boolean(value);
-        if (key === 'weighted') effWeighted = Boolean(value);
+        if (!preferExplicitFlags && key === 'directed' && typeof value === 'boolean') {
+          effDirected = value;
+        }
+        if (!preferExplicitFlags && key === 'weighted' && typeof value === 'boolean') {
+          effWeighted = value;
+        }
         return;
       }
       if (!Array.isArray(parent)) return;
-      if (stack[1].key === 'vertices') {
+      if (stack[1].key === 'vertices' || stack[1].key === 'nodes') {
         const label = normalizeJsonVertexLabel(value);
         if (label === null) throw new Error('Nhãn đỉnh trong JSON không hợp lệ');
         explicitVertices.add(label);
         if (explicitVertices.size > maxVertices) throw new Error('Quá nhiều đỉnh');
       } else {
-        if (rawLabeledEdges.length >= maxEdges) throw new Error('Quá nhiều cạnh');
-        if (!Array.isArray(value) && (!value || typeof value !== 'object')) {
-          throw new Error('Cạnh JSON không hợp lệ');
-        }
-        const [u, v, weight] = Array.isArray(value) ? value :
-          [value.u ?? value.source ?? value.from, value.v ?? value.target ?? value.to, value.w ?? value.weight];
-        const uLabel = normalizeJsonVertexLabel(u);
-        const vLabel = normalizeJsonVertexLabel(v);
-        if (uLabel === null || vLabel === null) throw new Error('Nhãn đỉnh cạnh trong JSON không hợp lệ');
-        rawLabeledEdges.push({ uLabel, vLabel, weightUnits: weight });
+        pushRawJsonEdge(value);
       }
       // Only normalized entries are needed after this member has been consumed.
       parent.length = 0;
@@ -199,14 +225,22 @@ export async function parseGraphStream(lineIterable, options = {}) {
         parser.write(chunk);
       }
       if (!parser.isEnded) parser.end();
-      if (!hasEdges) throw new Error('JSON phải là object có mảng "edges"');
+      if (!hasEdges && !sawRootArrayItem) throw new Error('JSON phải là mảng cạnh hoặc object có mảng "edges"');
       // The weighted flag may follow the edge list.
       for (const edge of rawLabeledEdges) {
         const rawW = edge.weightUnits;
-        if (rawW !== undefined && !((typeof rawW === 'number' && Number.isFinite(rawW)) || typeof rawW === 'string')) {
+        if (
+          rawW !== undefined &&
+          rawW !== null &&
+          !((typeof rawW === 'number' && Number.isFinite(rawW)) || typeof rawW === 'string')
+        ) {
           throw new Error('Trọng số cạnh trong JSON không hợp lệ');
         }
-        const weight = mapWeightedToken(effWeighted, rawW === undefined ? '' : String(rawW));
+        const weight = mapWeightedToken(
+          effWeighted,
+          rawW === undefined || rawW === null ? '' : String(rawW),
+          flexibleWeights
+        );
         if (!weight.ok) throw new Error(weight.reason);
         if (edge.uLabel === edge.vLabel && weight.weightUnits < 0) throw new Error('Không hỗ trợ cạnh khuyên âm.');
         edge.weightUnits = weight.weightUnits;
@@ -267,7 +301,10 @@ export async function parseGraphStream(lineIterable, options = {}) {
       }
 
       const expectedCols = weighted ? 3 : 2;
-      if (cols.length !== expectedCols) {
+      const validColCount = flexibleWeights
+        ? cols.length === 2 || cols.length === 3
+        : cols.length === expectedCols;
+      if (!validColCount) {
         return {
           ok: false,
           error: {
@@ -286,7 +323,7 @@ export async function parseGraphStream(lineIterable, options = {}) {
         };
       }
 
-      const wRes = mapWeightedToken(weighted, cols[2]);
+      const wRes = mapWeightedToken(weighted, cols[2], flexibleWeights);
       if (!wRes.ok) {
         return { ok: false, error: { line: lineNo, reason: wRes.reason, suggestion: wRes.suggestion } };
       }
@@ -339,13 +376,9 @@ export async function parseGraphStream(lineIterable, options = {}) {
     };
   }
 
-  // TXT_EDGE_LIST streaming parser
+  // TXT_EDGE_LIST streaming parser (supports both "n m" header and headerless/labeled edge lists)
   let lineNo = 0;
-  let headerParsed = false;
-  let n = 0;
-  let m = 0;
-  let edgesRead = 0;
-  const rawEdges = [];
+  const meaningfulLines = [];
 
   for await (const rawLine of iterable) {
     lineNo += 1;
@@ -365,153 +398,191 @@ export async function parseGraphStream(lineIterable, options = {}) {
     if (!trimmed || trimmed.startsWith('#')) continue;
 
     const tokens = trimmed.split(/\s+/);
-    if (!headerParsed) {
-      if (tokens.length !== 2) {
-        return {
-          ok: false,
-          error: {
-            line: lineNo,
-            reason: `Dòng đầu phải gồm đúng 2 số nguyên "n m", nhưng nhận được ${tokens.length}.`,
-            suggestion: 'Sửa dòng đầu theo định dạng "n m", ví dụ: 5 6.',
-          },
-        };
-      }
+    if (meaningfulLines.length === 0 && tokens.length === 2) {
       const pn = parseStrictInt(tokens[0]);
-      if (!pn.ok || pn.value < 1 || pn.value > maxVertices) {
-        return {
-          ok: false,
-          error: {
-            line: lineNo,
-            reason: `Số đỉnh n không hợp lệ hoặc ngoài phạm vi [1, ${maxVertices}].`,
-            suggestion: `Đặt n trong khoảng 1..${maxVertices}.`,
-          },
-        };
-      }
       const pm = parseStrictInt(tokens[1]);
-      if (!pm.ok || pm.value < 0 || pm.value > maxEdges) {
-        return {
-          ok: false,
-          error: {
-            line: lineNo,
-            reason: `Số cạnh m không hợp lệ hoặc ngoài phạm vi [0, ${maxEdges}].`,
-            suggestion: `Đặt m trong khoảng 0..${maxEdges}.`,
-          },
-        };
+      if (pn.ok && pm.ok) {
+        if (pn.value > maxVertices || pm.value > maxEdges) {
+          return {
+            ok: false,
+            error: {
+              line: lineNo,
+              reason: `Số đỉnh hoặc số cạnh khai báo ở dòng ${lineNo} vượt quá giới hạn cho phép.`,
+              suggestion: `Đặt n <= ${maxVertices} và m <= ${maxEdges}.`,
+            },
+          };
+        }
+        if (pn.value >= 1 && pm.value >= 0) {
+          try {
+            assertArrayBufferBudget(pn.value, pm.value, Boolean(directed), maxArrayBufferBytes);
+          } catch (err) {
+            return {
+              ok: false,
+              error: {
+                line: lineNo,
+                reason: err.message,
+                suggestion: 'Giảm n hoặc m để phù hợp ngân sách bộ nhớ.',
+              },
+            };
+          }
+        }
       }
-      n = pn.value;
-      m = pm.value;
-
-      // Kiểm tra ngân sách ArrayBuffer NGAY SAU KHI đọc header trước khi cấp phát mảng
-      try {
-        assertArrayBufferBudget(n, m, Boolean(directed), maxArrayBufferBytes);
-      } catch (err) {
-        return {
-          ok: false,
-          error: {
-            line: lineNo,
-            reason: err.message,
-            suggestion: 'Giảm n hoặc m để phù hợp ngân sách bộ nhớ.',
-          },
-        };
-      }
-
-      headerParsed = true;
-      continue;
     }
 
-    edgesRead += 1;
-    if (edgesRead > m) {
+    meaningfulLines.push({ lineNo, tokens });
+    if (meaningfulLines.length > maxEdges + 1) {
       return {
         ok: false,
         error: {
           line: lineNo,
-          reason: `Khai báo m = ${m} cạnh nhưng file có nhiều hơn ${m} dòng cạnh.`,
-          suggestion: `Sửa giá trị m ở dòng đầu cho khớp với số cạnh thực tế.`,
+          reason: `Số dòng cạnh vượt quá giới hạn tối đa (${maxEdges}).`,
+          suggestion: `Giảm số cạnh xuống <= ${maxEdges}.`,
         },
       };
     }
+  }
 
-    const expectedFields = weighted ? 3 : 2;
-    if (tokens.length !== expectedFields) {
+  if (meaningfulLines.length === 0) {
+    return {
+      ok: false,
+      error: { line: 1, reason: 'Dữ liệu đầu vào trống.', suggestion: 'Nhập danh sách cạnh hoặc dòng đầu "n m".' },
+    };
+  }
+
+  const first = meaningfulLines[0];
+  const rest = meaningfulLines.slice(1);
+  const expectedFields = weighted ? 3 : 2;
+  let isHeaderMode = false;
+  let headerN = 0;
+
+  if (first.tokens.length === 2) {
+    const pn = parseStrictInt(first.tokens[0]);
+    const pm = parseStrictInt(first.tokens[1]);
+    if (
+      pn.ok &&
+      pm.ok &&
+      pn.value >= 1 &&
+      pn.value <= maxVertices &&
+      pm.value >= 0 &&
+      pm.value <= maxEdges &&
+      rest.length === pm.value
+    ) {
+      const minV = zeroIndexed ? 0 : 1;
+      const maxV = zeroIndexed ? pn.value - 1 : pn.value;
+      isHeaderMode = rest.every((item) => {
+        const okLen = flexibleWeights
+          ? item.tokens.length === 2 || item.tokens.length === 3
+          : item.tokens.length === expectedFields;
+        if (!okLen) return false;
+        const pu = parseStrictInt(item.tokens[0]);
+        const pv = parseStrictInt(item.tokens[1]);
+        return (
+          pu.ok &&
+          pv.ok &&
+          pu.value >= minV &&
+          pu.value <= maxV &&
+          pv.value >= minV &&
+          pv.value <= maxV
+        );
+      });
+      if (isHeaderMode) {
+        headerN = pn.value;
+      }
+    }
+  }
+
+  if (isHeaderMode) {
+    const rawEdges = [];
+    for (const item of rest) {
+      const pu = parseStrictInt(item.tokens[0]).value;
+      const pv = parseStrictInt(item.tokens[1]).value;
+      const wRes = mapWeightedToken(weighted, item.tokens[2], flexibleWeights);
+      if (!wRes.ok) {
+        return { ok: false, error: { line: item.lineNo, reason: wRes.reason, suggestion: wRes.suggestion } };
+      }
+      if (pu === pv && wRes.weightUnits < 0) {
+        return { ok: false, error: { line: item.lineNo, reason: 'Không hỗ trợ cạnh khuyên âm.', suggestion: 'Xóa cạnh khuyên âm.' } };
+      }
+      rawEdges.push({
+        u: zeroIndexed ? pu + 1 : pu,
+        v: zeroIndexed ? pv + 1 : pv,
+        weightUnits: wRes.weightUnits,
+      });
+    }
+
+    const canonical = canonicalizeGraph({
+      n: headerN,
+      directed: Boolean(directed),
+      weighted: Boolean(weighted),
+      edges: rawEdges,
+    });
+
+    const labelMap = zeroIndexed
+      ? [null, ...Array.from({ length: headerN }, (_, i) => String(i))]
+      : null;
+
+    return {
+      ok: true,
+      inputFormat: 'TXT_EDGE_LIST',
+      canonicalGraph: canonical,
+      canonicalText: serializeCanonicalText(canonical),
+      graphHash: sha256Hex(serializeCanonicalGraph(canonical)),
+      hasCustomLabels: Boolean(zeroIndexed),
+      labelMap,
+    };
+  }
+
+  // Freeform / string-labeled TXT_EDGE_LIST mode
+  const rawLabeledEdges = [];
+  for (const item of meaningfulLines) {
+    const okLen = flexibleWeights
+      ? item.tokens.length === 2 || item.tokens.length === 3
+      : item.tokens.length === expectedFields;
+    if (!okLen) {
       return {
         ok: false,
         error: {
-          line: lineNo,
+          line: item.lineNo,
           reason: weighted
-            ? `Đồ thị có trọng số yêu cầu 3 trường "u v w" mỗi dòng, nhận được ${tokens.length}.`
-            : `Đồ thị không trọng số yêu cầu 2 trường "u v" mỗi dòng, nhận được ${tokens.length}.`,
-          suggestion: weighted ? 'Mẫu: 1 2 5' : 'Mẫu: 1 2',
+            ? `Đồ thị có trọng số yêu cầu 3 trường "u v w" mỗi dòng, nhận được ${item.tokens.length}.`
+            : `Đồ thị không trọng số yêu cầu 2 trường "u v" mỗi dòng, nhận được ${item.tokens.length}.`,
+          suggestion: weighted ? 'Mẫu: A B 5 (hoặc 1 2 5)' : 'Mẫu: A B (hoặc 1 2)',
         },
       };
     }
 
-    const pu = parseStrictInt(tokens[0]);
-    const pv = parseStrictInt(tokens[1]);
-    const minV = zeroIndexed ? 0 : 1;
-    const maxV = zeroIndexed ? n - 1 : n;
-
-    if (!pu.ok || pu.value < minV || pu.value > maxV || !pv.ok || pv.value < minV || pv.value > maxV) {
-      return {
-        ok: false,
-        error: {
-          line: lineNo,
-          reason: `Đỉnh không hợp lệ ở dòng ${lineNo} (cần số nguyên trong ${minV}..${maxV}).`,
-          suggestion: `Sửa chỉ số đỉnh về khoảng ${minV}..${maxV}.`,
-        },
-      };
-    }
-
-    const wRes = mapWeightedToken(weighted, tokens[2]);
+    const wRes = mapWeightedToken(weighted, item.tokens[2], flexibleWeights);
     if (!wRes.ok) {
-      return { ok: false, error: { line: lineNo, reason: wRes.reason, suggestion: wRes.suggestion } };
+      return { ok: false, error: { line: item.lineNo, reason: wRes.reason, suggestion: wRes.suggestion } };
     }
-    if (pu.value === pv.value && wRes.weightUnits < 0) {
-      return { ok: false, error: { line: lineNo, reason: 'Không hỗ trợ cạnh khuyên âm.', suggestion: 'Xóa cạnh khuyên âm.' } };
+    if (item.tokens[0] === item.tokens[1] && wRes.weightUnits < 0) {
+      return { ok: false, error: { line: item.lineNo, reason: 'Không hỗ trợ cạnh khuyên âm.', suggestion: 'Xóa cạnh khuyên âm.' } };
     }
 
-    rawEdges.push({
-      u: zeroIndexed ? pu.value + 1 : pu.value,
-      v: zeroIndexed ? pv.value + 1 : pv.value,
+    rawLabeledEdges.push({
+      uLabel: item.tokens[0],
+      vLabel: item.tokens[1],
       weightUnits: wRes.weightUnits,
     });
   }
 
-  if (!headerParsed) {
-    return {
-      ok: false,
-      error: { line: 1, reason: 'Dữ liệu đầu vào trống.', suggestion: 'Dòng đầu nhập "n m".' },
-    };
-  }
-  if (edgesRead !== m) {
-    return {
-      ok: false,
-      error: {
-        line: lineNo || 1,
-        reason: `Khai báo m = ${m} cạnh nhưng thực tế có ${edgesRead} dòng cạnh.`,
-        suggestion: `Điều chỉnh m = ${edgesRead} hoặc bổ sung dòng cạnh.`,
-      },
-    };
-  }
-
-  const canonical = canonicalizeGraph({
-    n,
+  const mapped = mapLabeledEdgesToCanonical(rawLabeledEdges, null, {
     directed: Boolean(directed),
     weighted: Boolean(weighted),
-    edges: rawEdges,
+    maxVertices,
+    maxEdges,
+    maxArrayBufferBytes,
   });
-
-  const labelMap = zeroIndexed
-    ? [null, ...Array.from({ length: n }, (_, i) => String(i))]
-    : null;
+  if (!mapped.ok) return mapped;
 
   return {
     ok: true,
     inputFormat: 'TXT_EDGE_LIST',
-    canonicalGraph: canonical,
-    canonicalText: serializeCanonicalText(canonical),
-    graphHash: sha256Hex(serializeCanonicalGraph(canonical)),
-    hasCustomLabels: Boolean(zeroIndexed),
-    labelMap,
+    canonicalGraph: mapped.canonicalGraph,
+    canonicalText: serializeCanonicalText(mapped.canonicalGraph),
+    graphHash: sha256Hex(serializeCanonicalGraph(mapped.canonicalGraph)),
+    hasCustomLabels: mapped.hasCustomLabels,
+    labelMap: mapped.labelMap,
   };
 }
 

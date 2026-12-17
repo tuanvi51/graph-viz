@@ -24,6 +24,7 @@ export default defineConfig({
       { find: /^@prj\/graph-core\/fixedPoint$/, replacement: path.join(graphCoreSrc, 'graph/fixedPoint.js') },
       { find: /^@prj\/graph-core\/dataStructures$/, replacement: path.join(graphCoreSrc, 'graph/dataStructures.js') },
       { find: /^@prj\/graph-core\/graphParser$/, replacement: path.join(graphCoreSrc, 'graph/graphParser.js') },
+      { find: /^@prj\/graph-core\/flexibleParser$/, replacement: path.join(graphCoreSrc, 'flexibleParser.js') },
       { find: /^@prj\/graph-core\/canonicalizer$/, replacement: path.join(graphCoreSrc, 'canonicalizer.js') },
       { find: /^@prj\/graph-core\/compactGraph$/, replacement: path.join(graphCoreSrc, 'compactGraph.js') },
       { find: /^@prj\/graph-core\/formats$/, replacement: path.join(graphCoreSrc, 'formats/graphFormats.js') },

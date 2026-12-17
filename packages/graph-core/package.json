@@ -17,6 +17,7 @@
     "./fixedPoint": "./src/graph/fixedPoint.js",
     "./dataStructures": "./src/graph/dataStructures.js",
     "./graphParser": "./src/graph/graphParser.js",
+    "./flexibleParser": "./src/flexibleParser.js",
     "./canonicalizer": "./src/canonicalizer.js",
     "./compactGraph": "./src/compactGraph.js",
     "./formats": "./src/formats/graphFormats.js",

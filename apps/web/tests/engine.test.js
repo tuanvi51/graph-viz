@@ -146,6 +146,31 @@ describe('runnerCore (pure runner with fake transport & scheduler)', () => {
     expect(done.historyTruncated).toBe(true);
     expect(done.result.status).toBe('FOUND');
   });
+
+  it('attaches non-negative computeMs to completed runner results in both step and fastMode runs', () => {
+    const env = createFakeEnv();
+    const graph = { n: 3, directed: false, weighted: false, edges: [], adj: [[], [], [], []] };
+    let fakeClock = 100;
+
+    startRunnerTask({
+      runId: 4,
+      algorithm: sampleAlgo,
+      graph,
+      params: { fastMode: true },
+      now: () => {
+        fakeClock += 1.25;
+        return fakeClock;
+      },
+      transport: env.transport,
+      scheduler: env.scheduler,
+    });
+
+    env.drain();
+    const done = env.posted.find((m) => m.type === 'done');
+    expect(done).toBeDefined();
+    expect(typeof done.result.computeMs).toBe('number');
+    expect(done.result.computeMs).toBeGreaterThanOrEqual(0);
+  });
 });
 
 describe('SimulationHistoryStore (snapshot + delta & dual budget)', () => {

@@ -22,6 +22,19 @@ const SWATCH_FILLS = {
   rejected: '#f1f5f9',
 };
 
+/**
+ * Trích giá trị đỉnh để gán vào ô Nguồn / Đích khi người dùng click đỉnh trên Canvas:
+ * - Nếu đang xem lát cắt previewSubgraph của đồ thị lớn: trả về nhãn đỉnh gốc (displayLabels[nodeId])
+ *   để khớp đúng đỉnh của đồ thị lớn gốc trên Server.
+ * - Nếu đang ở đồ thị trực quan thông thường: trả về ID nội bộ 1..n.
+ */
+export function resolvePickedCanvasVertex(nodeId, graph, isPreviewSubgraph = false) {
+  if (isPreviewSubgraph && graph?.displayLabels?.[nodeId] != null) {
+    return String(graph.displayLabels[nodeId]);
+  }
+  return nodeId;
+}
+
 export default function GraphCanvas({
   graph,
   positions,
@@ -34,6 +47,14 @@ export default function GraphCanvas({
   onTogglePresentation,
   onPositionsChange,
   controllerRef,
+  isPreviewSubgraph = false,
+  largeGraphMeta = null,
+  canPickSource = false,
+  canPickTarget = false,
+  currentSource,
+  currentTarget,
+  onPickSource,
+  onPickTarget,
   className = '',
 }) {
   const svgRef = useRef(null);
@@ -64,8 +85,13 @@ export default function GraphCanvas({
 
   useEffect(() => {
     const ctrl = controllerRef?.current;
-    if (!ctrl || !graph) return;
-    if (!layout) return;
+    if (!ctrl) return;
+    if (!graph || !layout) {
+      ctrl.clear?.();
+      setHoverInfo(null);
+      setSelectedInfo(null);
+      return;
+    }
     ctrl.setGraph(graph, layout.positions, []);
     setHoverInfo(null);
     setSelectedInfo(null);
@@ -77,9 +103,9 @@ export default function GraphCanvas({
 
   useEffect(() => {
     const ctrl = controllerRef?.current;
-    if (!ctrl || !positions) return;
+    if (!ctrl || !positions || !graph) return;
     ctrl.setPositions(positions);
-  }, [controllerRef, positions]);
+  }, [controllerRef, positions, graph]);
 
   useEffect(() => {
     const ctrl = controllerRef?.current;
@@ -89,9 +115,9 @@ export default function GraphCanvas({
 
   useEffect(() => {
     const ctrl = controllerRef?.current;
-    if (!ctrl) return;
+    if (!ctrl || !graph) return;
     ctrl.setSemanticState(semanticOverlay);
-  }, [controllerRef, semanticOverlay]);
+  }, [controllerRef, semanticOverlay, graph]);
 
   useEffect(() => {
     const svg = svgRef.current;
@@ -121,12 +147,33 @@ export default function GraphCanvas({
   }, [isPresentation]);
 
   const activeTip = hoverInfo || selectedInfo;
+  const selectedNodeId = selectedInfo?.type === 'node' ? selectedInfo.id : null;
+  const pickedVertexValue =
+    selectedNodeId != null ? resolvePickedCanvasVertex(selectedNodeId, graph, isPreviewSubgraph) : null;
+
+  const isCurrentSource =
+    pickedVertexValue != null &&
+    currentSource !== undefined &&
+    currentSource !== null &&
+    String(currentSource) === String(pickedVertexValue);
+
+  const isCurrentTarget =
+    pickedVertexValue != null &&
+    currentTarget !== undefined &&
+    currentTarget !== null &&
+    currentTarget !== '' &&
+    String(currentTarget) === String(pickedVertexValue);
 
   return (
     <div className={`panel-card canvas-wrapper ${className}`}>
       <div className="canvas-toolbar">
         <div className="toolbar-dock">
-          <button type="button" disabled={layoutPending} onClick={onRelayout} title="Tự động dàn lại bố cục đồ thị">
+          <button
+            type="button"
+            disabled={layoutPending || !graph}
+            onClick={onRelayout}
+            title="Tự động dàn lại bố cục đồ thị"
+          >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <polyline points="23 4 23 10 17 10" />
               <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
@@ -134,18 +181,35 @@ export default function GraphCanvas({
             {layoutPending ? 'Đang sắp xếp…' : 'Sắp xếp lại'}
           </button>
           <span className="toolbar-divider" aria-hidden="true" />
-          <button type="button" onClick={() => controllerRef?.current?.zoomBy(1.2)} title="Phóng to" aria-label="Phóng to">
+          <button
+            type="button"
+            disabled={!graph}
+            onClick={() => controllerRef?.current?.zoomBy(1.2)}
+            title="Phóng to"
+            aria-label="Phóng to"
+          >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
               <line x1="12" y1="5" x2="12" y2="19" />
               <line x1="5" y1="12" x2="19" y2="12" />
             </svg>
           </button>
-          <button type="button" onClick={() => controllerRef?.current?.zoomBy(1 / 1.2)} title="Thu nhỏ" aria-label="Thu nhỏ">
+          <button
+            type="button"
+            disabled={!graph}
+            onClick={() => controllerRef?.current?.zoomBy(1 / 1.2)}
+            title="Thu nhỏ"
+            aria-label="Thu nhỏ"
+          >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
               <line x1="5" y1="12" x2="19" y2="12" />
             </svg>
           </button>
-          <button type="button" onClick={() => controllerRef?.current?.fitToView()} title="Căn vừa khung nhìn">
+          <button
+            type="button"
+            disabled={!graph}
+            onClick={() => controllerRef?.current?.fitToView()}
+            title="Căn vừa khung nhìn"
+          >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
             </svg>
@@ -158,7 +222,8 @@ export default function GraphCanvas({
             type="button"
             className={showLegend ? 'active-pill' : ''}
             aria-pressed={showLegend}
-            onClick={() => setShowLegend((s) => !s)}
+            onClick={() => setShowLegend((v) => !v)}
+            title="Xem bảng chú giải màu sắc"
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="10" />
@@ -172,6 +237,7 @@ export default function GraphCanvas({
             className={isPresentation ? 'active-pill' : ''}
             aria-pressed={isPresentation}
             onClick={onTogglePresentation}
+            title="Phóng rộng vùng đồ thị để thuyết trình"
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
@@ -182,6 +248,17 @@ export default function GraphCanvas({
           </button>
         </div>
       </div>
+
+      {isPreviewSubgraph && graph && (
+        <div className="canvas-preview-banner" role="status">
+          Đang hiển thị lát cắt kết quả (<strong>{graph.n}</strong> đỉnh •{' '}
+          <strong>{graph.edges.length}</strong> cạnh)
+          {largeGraphMeta
+            ? ` trích xuất từ đồ thị lớn ${largeGraphMeta.vertexCount.toLocaleString('vi-VN')} đỉnh`
+            : ''}
+          .
+        </div>
+      )}
 
       {showLegend && (
         <aside className="legend-popover" aria-label="Chú giải màu sắc đồ thị">
@@ -213,12 +290,41 @@ export default function GraphCanvas({
             </div>
           ))}
           <div className="muted-note" style={{ marginTop: 10 }}>
-            Kéo đỉnh để ghim/chỉnh vị trí. Kéo nền hoặc cuộn chuột để di chuyển &amp; thu phóng.
+            Click đỉnh để chọn nhanh Nguồn/Đích. Kéo đỉnh để ghim vị trí, cuộn chuột để thu phóng.
           </div>
         </aside>
       )}
 
-      <svg ref={svgRef} className="graph-svg" aria-label="Khung vẽ đồ thị tương tác" />
+      {!graph && largeGraphMeta && (
+        <div className="large-canvas-placeholder" role="status">
+          <div className="large-canvas-card">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="6" cy="6" r="3" />
+              <circle cx="18" cy="6" r="3" />
+              <circle cx="12" cy="18" r="3" />
+              <line x1="8.7" y1="7.5" x2="10.7" y2="15.3" />
+              <line x1="15.3" y1="7.5" x2="13.3" y2="15.3" />
+              <line x1="9" y1="6" x2="15" y2="6" />
+            </svg>
+            <strong>{largeGraphMeta.title}</strong>
+            <span>
+              <strong>{largeGraphMeta.vertexCount.toLocaleString('vi-VN')}</strong> đỉnh •{' '}
+              <strong>{largeGraphMeta.edgeCount.toLocaleString('vi-VN')}</strong> cạnh
+            </span>
+            <p className="muted-note" style={{ maxWidth: 420 }}>
+              Đồ thị vượt ngưỡng vẽ trực tiếp 200 đỉnh • 1.000 cạnh. Hãy chọn thuật toán ở cột trái và bấm{' '}
+              <strong>Chạy thuật toán</strong> để tính toán tốc độ cao và tự động vẽ lát cắt kết quả lên đây.
+            </p>
+          </div>
+        </div>
+      )}
+
+      <svg
+        ref={svgRef}
+        className="graph-svg"
+        style={!graph && largeGraphMeta ? { display: 'none' } : undefined}
+        aria-label="Khung vẽ đồ thị tương tác"
+      />
 
       <div className="canvas-hud">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -229,8 +335,36 @@ export default function GraphCanvas({
           <line x1="15.5" y1="7.5" x2="13.2" y2="15.4" />
         </svg>
         {activeTip?.type === 'node' ? (
-          <span>
-            Đỉnh <strong>{graph?.displayLabels?.[activeTip.id] ?? activeTip.id}</strong>
+          <span className="hud-node-bar">
+            <span>
+              Đỉnh <strong>{graph?.displayLabels?.[activeTip.id] ?? activeTip.id}</strong>
+            </span>
+            {selectedNodeId === activeTip.id && !isSimulating && (canPickSource || canPickTarget) && (
+              <span
+                className="hud-pick-actions"
+                style={{ pointerEvents: 'auto' }}
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                {canPickSource && onPickSource && (
+                  <button
+                    type="button"
+                    className={`hud-pick-btn ${isCurrentSource ? 'is-active' : ''}`}
+                    onClick={() => onPickSource(pickedVertexValue)}
+                  >
+                    {isCurrentSource ? '✓ Nguồn' : 'Đặt làm Nguồn'}
+                  </button>
+                )}
+                {canPickTarget && onPickTarget && (
+                  <button
+                    type="button"
+                    className={`hud-pick-btn ${isCurrentTarget ? 'is-active' : ''}`}
+                    onClick={() => onPickTarget(isCurrentTarget ? '' : pickedVertexValue)}
+                  >
+                    {isCurrentTarget ? '✓ Đích (bỏ)' : 'Đặt làm Đích'}
+                  </button>
+                )}
+              </span>
+            )}
           </span>
         ) : activeTip?.type === 'edge' && activeTip.edge ? (
           <span>
@@ -246,6 +380,11 @@ export default function GraphCanvas({
               <>
                 <strong>{graph.n}</strong> đỉnh • <strong>{graph.edges.length}</strong> cạnh ({graph.directed ? 'Có hướng' : 'Vô hướng'},{' '}
                 {graph.weighted ? 'Có trọng số' : 'Không trọng số'})
+              </>
+            ) : largeGraphMeta ? (
+              <>
+                Đồ thị lớn: <strong>{largeGraphMeta.vertexCount.toLocaleString('vi-VN')}</strong> đỉnh •{' '}
+                <strong>{largeGraphMeta.edgeCount.toLocaleString('vi-VN')}</strong> cạnh
               </>
             ) : (
               'Chưa có đồ thị'

@@ -16,6 +16,7 @@ export {
   normalizeGraphData,
   parseGraphInput,
 } from './graph/graphParser.js';
+export { parseFlexibleGraphInput } from './flexibleParser.js';
 export {
   buildCacheKey,
   buildStableEdgeKey,

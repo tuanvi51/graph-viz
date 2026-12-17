@@ -155,10 +155,16 @@ export async function apiRequest(path, options = {}) {
 
   const payload = await parseJsonSafe(res);
   if (!res.ok || !payload?.success) {
+    const baseMsg = payload?.error?.message || `Lỗi máy chủ (${res.status})`;
+    const firstDetail = Array.isArray(payload?.error?.details)
+      ? payload.error.details[0]?.message
+      : null;
+    const fullMsg =
+      firstDetail && !baseMsg.includes(firstDetail) ? `${baseMsg}: ${firstDetail}` : baseMsg;
     throw new ApiError(
       res.status,
       payload?.error?.code || 'API_ERROR',
-      payload?.error?.message || `Lỗi máy chủ (${res.status})`,
+      fullMsg,
       payload?.error?.details || null
     );
   }

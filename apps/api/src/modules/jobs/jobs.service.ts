@@ -85,6 +85,92 @@ export class JobsService {
     }
   }
 
+  private resolveVertexRef(
+    raw: number | string | undefined,
+    vertexCount: number,
+    labelMap: Array<string | null> | null,
+    paramLabel: string
+  ): number | undefined {
+    if (raw === undefined) return undefined;
+    const trimmed = String(raw).trim();
+
+    if (labelMap) {
+      for (let id = 1; id <= vertexCount; id++) {
+        const lbl = labelMap[id];
+        if (lbl !== null && lbl !== undefined && String(lbl).trim() === trimmed) {
+          return id;
+        }
+      }
+      const hasNumericLabels = labelMap.some(
+        (lbl, idx) => idx >= 1 && lbl !== null && lbl !== undefined && /^(0|[1-9]\d*)$/.test(String(lbl).trim())
+      );
+      if (!hasNumericLabels) {
+        const num = typeof raw === 'number' ? raw : /^[1-9]\d*$/.test(trimmed) ? Number(trimmed) : NaN;
+        if (Number.isInteger(num) && num >= 1 && num <= vertexCount) {
+          return num;
+        }
+      }
+      throw new AppError(
+        400,
+        ERROR_CODES.VALIDATION_ERROR,
+        `Không tìm thấy ${paramLabel} "${trimmed}" trong đồ thị`
+      );
+    }
+
+    const num = typeof raw === 'number' ? raw : /^[1-9]\d*$/.test(trimmed) ? Number(trimmed) : NaN;
+    if (!Number.isInteger(num) || num < 1) {
+      throw new AppError(
+        400,
+        ERROR_CODES.VALIDATION_ERROR,
+        `${paramLabel} "${trimmed}" không hợp lệ (cần số nguyên 1..${vertexCount})`
+      );
+    }
+    if (num > vertexCount) {
+      throw new AppError(
+        400,
+        ERROR_CODES.VALIDATION_ERROR,
+        `${paramLabel} ${num} vượt quá số đỉnh n = ${vertexCount}`
+      );
+    }
+    return num;
+  }
+
+  private async applyLabelsToSummary(
+    summary: JobSummaryJson | null,
+    labelMapStorageKey: string | null
+  ): Promise<JobSummaryJson | null> {
+    if (!summary || !summary.summaryParams || !labelMapStorageKey) return summary;
+    const labelMap = await this.loadLabelMap(labelMapStorageKey);
+    if (!labelMap) return summary;
+
+    const mapId = (val: unknown): string => {
+      const idx = Number(String(val).trim());
+      if (Number.isInteger(idx) && idx >= 1 && labelMap[idx] != null) {
+        return String(labelMap[idx]);
+      }
+      return String(val);
+    };
+
+    const nextParams: Record<string, unknown> = { ...summary.summaryParams };
+    for (const key of ['v', 'u', 'from', 'source', 'target', 'start', 'last', 'k', 'i', 'j']) {
+      if (nextParams[key] !== undefined && nextParams[key] !== null && nextParams[key] !== '') {
+        nextParams[key] = mapId(nextParams[key]);
+      }
+    }
+    for (const seqKey of ['path', 'order', 'cycle']) {
+      if (typeof nextParams[seqKey] === 'string' && (nextParams[seqKey] as string).length > 0) {
+        nextParams[seqKey] = (nextParams[seqKey] as string)
+          .split(' → ')
+          .map((tok) => mapId(tok))
+          .join(' → ');
+      }
+    }
+    return {
+      ...summary,
+      summaryParams: nextParams,
+    };
+  }
+
   private async applyLabelsToPreview(
     preview: PreviewSubgraphDto | null,
     labelMapStorageKey: string | null
@@ -127,6 +213,29 @@ export class JobsService {
     }
 
     const blob = userGraph.graphBlob;
+    const graphLabelMap = await this.loadLabelMap(userGraph.labelMapStorageKey);
+    const source = this.resolveVertexRef(
+      input.params?.source,
+      blob.vertexCount,
+      graphLabelMap,
+      'Đỉnh nguồn'
+    );
+    const target = this.resolveVertexRef(
+      input.params?.target,
+      blob.vertexCount,
+      graphLabelMap,
+      'Đỉnh đích'
+    );
+    const resolvedInputParams: {
+      source?: number;
+      target?: number;
+      dfsMode?: 'cycle' | 'path' | 'traversal';
+    } = {
+      ...(source !== undefined ? { source } : {}),
+      ...(target !== undefined ? { target } : {}),
+      ...(input.params?.dfsMode !== undefined ? { dfsMode: input.params.dfsMode } : {}),
+    };
+
     const cacheScope = input.cacheScope ?? 'SHARED';
     const { cacheKey, resolvedAlgorithmId, normalizedParams, paramsHash, algoVersion } =
       buildCacheKey({
@@ -138,7 +247,7 @@ export class JobsService {
           weighted: blob.weighted,
           hasNegativeEdge: blob.hasNegativeEdge,
         },
-        params: input.params ?? {},
+        params: resolvedInputParams,
         algoVersions: this.algoVersions,
       });
 
@@ -159,23 +268,6 @@ export class JobsService {
           `Đồ thị vượt giới hạn cho phép của thuật toán ${resolvedAlgorithmId} (tối đa ${algoPolicy.maxVertices} đỉnh, ${algoPolicy.maxEdges} cạnh)`
         );
       }
-    }
-
-    const source = input.params?.source;
-    if (source !== undefined && source > blob.vertexCount) {
-      throw new AppError(
-        400,
-        ERROR_CODES.VALIDATION_ERROR,
-        `Đỉnh nguồn ${source} vượt quá số đỉnh n = ${blob.vertexCount}`
-      );
-    }
-    const target = input.params?.target;
-    if (target !== undefined && target > blob.vertexCount) {
-      throw new AppError(
-        400,
-        ERROR_CODES.VALIDATION_ERROR,
-        `Đỉnh đích ${target} vượt quá số đỉnh n = ${blob.vertexCount}`
-      );
     }
 
     // Tối ưu V3: nếu exact cache chưa có và đang hỏi cặp (source -> target) trên bfs/dijkstra/bellman_ford,
@@ -412,18 +504,25 @@ export class JobsService {
       const body = outcome.responseBody as { job: JobDto };
       return {
         statusCode: outcome.statusCode,
-        body: { ...body, job: { ...body.job, previewSubgraph: await this.applyLabelsToPreview(
-          body.job.previewSubgraph, userGraph.labelMapStorageKey
-        ) } },
+        body: {
+          ...body,
+          job: {
+            ...body.job,
+            summaryJson: await this.applyLabelsToSummary(
+              body.job.summaryJson,
+              userGraph.labelMapStorageKey
+            ),
+            previewSubgraph: await this.applyLabelsToPreview(
+              body.job.previewSubgraph,
+              userGraph.labelMapStorageKey
+            ),
+          },
+        },
       };
     }
 
     if (outcome.kind === 'CACHE_HIT') {
-      const dto = toJobDto(outcome.job);
-      dto.previewSubgraph = await this.applyLabelsToPreview(
-        dto.previewSubgraph,
-        outcome.job.labelMapStorageKey
-      );
+      const dto = await this.labeledDto(outcome.job);
       return {
         statusCode: 200,
         body: { job: dto },
@@ -461,6 +560,7 @@ export class JobsService {
 
   private async labeledDto(job: ComputationJobWithRelations): Promise<JobDto> {
     const dto = toJobDto(job);
+    dto.summaryJson = await this.applyLabelsToSummary(dto.summaryJson, job.labelMapStorageKey);
     dto.previewSubgraph = await this.applyLabelsToPreview(
       dto.previewSubgraph,
       job.labelMapStorageKey
@@ -604,8 +704,8 @@ export class JobsService {
   async queryFloydPair(
     userId: string,
     jobId: string,
-    u: number,
-    v: number
+    rawU: number | string,
+    rawV: number | string
   ): Promise<PairQueryResultDto> {
     const job = await this.repo.findJobById(jobId);
     if (!job) {
@@ -627,18 +727,14 @@ export class JobsService {
     if (!job.outputStorageKey || !isArtifactAvailable(job)) {
       throw new AppError(410, ERROR_CODES.ARTIFACT_EXPIRED, 'File kết quả đã hết hạn lưu trữ');
     }
-    if (u > job.graphBlob.vertexCount || v > job.graphBlob.vertexCount) {
-      throw new AppError(
-        400,
-        ERROR_CODES.VALIDATION_ERROR,
-        `Đỉnh u, v phải nằm trong 1..${job.graphBlob.vertexCount}`
-      );
-    }
+
+    const labelMap = await this.loadLabelMap(job.labelMapStorageKey);
+    const u = this.resolveVertexRef(rawU, job.graphBlob.vertexCount, labelMap, 'Đỉnh u')!;
+    const v = this.resolveVertexRef(rawV, job.graphBlob.vertexCount, labelMap, 'Đỉnh v')!;
 
     const rawJson = await this.storage.getText(job.outputStorageKey);
     const artifact = JSON.parse(rawJson) as { result?: Record<string, unknown> };
     const pair = reconstructFloydPath(artifact.result ?? {}, u, v);
-    const labelMap = await this.loadLabelMap(job.labelMapStorageKey);
 
     return {
       u,

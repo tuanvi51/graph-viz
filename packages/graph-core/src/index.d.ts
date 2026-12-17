@@ -69,7 +69,11 @@ export interface ParsedGraph {
     dropped: Array<{ sourceLine: number | null; u: number; v: number; weightLabel: string }>;
     removedLoopCount: number;
     removedLoopLines: Array<number | undefined>;
+    defaultedWeightCount?: number;
+    ignoredWeightCount?: number;
+    usedHeaderFormat?: boolean;
   };
+  displayLabels?: Record<number, string>;
 }
 
 export interface CanonicalGraph {
@@ -121,6 +125,8 @@ export declare function parseGraphStream(
     directed?: boolean;
     weighted?: boolean;
     zeroIndexed?: boolean;
+    flexibleWeights?: boolean;
+    preferExplicitFlags?: boolean;
     maxVertices?: number;
     maxEdges?: number;
     maxLineLength?: number;
@@ -192,6 +198,7 @@ export declare function reconstructFloydPath(
 export declare function generateSampleGraph(options?: {
   type?: 'random_sparse' | 'random_dense' | 'tree' | 'dag' | 'grid' | 'negative_weight_dag';
   n?: number;
+  m?: number;
   directed?: boolean;
   weighted?: boolean;
   minWeight?: number;
@@ -218,6 +225,33 @@ export declare function parseGraphInput(
     maxEdges?: number;
   }
 ): ParseGraphResult;
+
+export declare function parseFlexibleGraphInput(
+  rawText: string,
+  options?: {
+    directed?: boolean;
+    weighted?: boolean;
+    prevGraph?: ParsedGraph | null;
+    maxVertices?: number;
+    maxEdges?: number;
+    flexibleWeights?: boolean;
+    preferExplicitFlags?: boolean;
+  }
+): {
+  ok: boolean;
+  inputFormat?: 'TXT_EDGE_LIST' | 'CSV' | 'JSON';
+  usedHeaderFormat?: boolean;
+  inferredDirected?: boolean;
+  inferredWeighted?: boolean;
+  graph?: ParsedGraph;
+  canonicalGraph?: CanonicalGraph;
+  canonicalText?: string;
+  graphHash?: string;
+  hasCustomLabels?: boolean;
+  labelMap?: Array<string | null> | null;
+  displayLabels?: Record<number, string> | null;
+  error?: ParseGraphError;
+};
 export declare function canonicalizeGraph(graph: {
   n: number;
   directed: boolean;
