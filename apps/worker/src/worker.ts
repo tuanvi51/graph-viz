@@ -49,6 +49,15 @@ function createWorkerStorage(): WorkerStorage {
   if (process.env.STORAGE_DRIVER === 's3') {
     const bucket = process.env.S3_BUCKET || 'prj1-artifacts';
     const endpoint = process.env.S3_ENDPOINT;
+    const rawPrefix = process.env.S3_KEY_PREFIX?.replace(/^\/+|\/+$/g, '');
+    const keyPrefix = rawPrefix ? `${rawPrefix}/` : '';
+    const fullKey = (storageKey: string) => {
+      const clean = storageKey.replace(/^\/+/, '');
+      if (!clean || clean.includes('..') || clean.includes('\0')) {
+        throw new Error('Invalid storage key');
+      }
+      return `${keyPrefix}${clean}`;
+    };
     const s3 = new S3Client({
       region: process.env.S3_REGION || 'auto',
       ...(endpoint ? { endpoint, forcePathStyle: true } : {}),
@@ -65,7 +74,7 @@ function createWorkerStorage(): WorkerStorage {
     return {
       async exists(key: string) {
         try {
-          await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+          await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: fullKey(key) }));
           return true;
         } catch (error) {
           if ((error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode === 404) return false;
@@ -73,7 +82,7 @@ function createWorkerStorage(): WorkerStorage {
         }
       },
       async download(key: string, destination: string) {
-        const res = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+        const res = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: fullKey(key) }));
         if (!res.Body) throw new Error('Empty object response');
         await pipeline(res.Body as AsyncIterable<Uint8Array>, createWriteStream(destination, { flags: 'wx' }));
       },
@@ -81,7 +90,7 @@ function createWorkerStorage(): WorkerStorage {
         await s3.send(
           new PutObjectCommand({
             Bucket: bucket,
-            Key: key,
+            Key: fullKey(key),
             Body: Buffer.from(content, 'utf8'),
             ContentType: 'application/json; charset=utf-8',
           })
@@ -108,6 +117,20 @@ const storage = createWorkerStorage();
 const activeThreads = new Map<string, { checkCancellation: () => Promise<void> }>();
 const subRedis = new Redis(redisUrl);
 const ownershipRedis = new Redis(redisUrl);
+subRedis.on('error', (err) => {
+  logger.error({ err }, 'Redis sub client error');
+});
+ownershipRedis.on('error', (err) => {
+  logger.error({ err }, 'Redis ownership client error');
+});
+async function publishTerminalJobs(jobIds: string[]): Promise<void> {
+  if (jobIds.length === 0) return;
+  try {
+    await ownershipRedis.publish('prj1:job:terminal', JSON.stringify({ jobIds }));
+  } catch (err) {
+    logger.warn({ err, jobIds }, 'Failed to publish terminal job notification');
+  }
+}
 await subRedis.subscribe('prj1:job:cancel');
 subRedis.on('message', (_channel, jobId) => {
   // A cancelled job may be a waiter owned by another process. Each execution
@@ -167,18 +190,39 @@ const bullWorker = new BullWorker<{ jobId: string }>(
       `, 1, ownerKey, token);
     }
 
+    async function updateWaitersTerminal(
+      data: Prisma.ComputationJobUncheckedUpdateManyInput,
+      now = new Date()
+    ): Promise<string[]> {
+      const updated = await prisma.$transaction(async (tx) => {
+        await tx.computationJob.updateMany({
+          where: { ...waiters, startedAt: null },
+          data: { startedAt: now },
+        });
+        return tx.computationJob.updateManyAndReturn({
+          select: { id: true },
+          where: waiters,
+          data,
+        });
+      });
+      const jobIds = updated.map((row) => row.id);
+      await publishTerminalJobs(jobIds);
+      return jobIds;
+    }
+
     async function execute() {
       // Re-read after acquiring the mutex: another processor may have completed
       // this waiter, or a previous execution may have populated the cache.
       const cached = await prisma.computationCache.findUnique({ where: { cacheKey } });
       if (cached?.outputStorageKey && (!cached.expiresAt || cached.expiresAt > new Date()) && await storage.exists(cached.outputStorageKey)) {
-        await prisma.computationJob.updateMany({ where: waiters, data: {
+        const now = new Date();
+        await updateWaitersTerminal({
           status: 'COMPLETED', cacheId: cached.id, cacheHit: true,
           outputStorageKey: cached.outputStorageKey, artifactExpiresAt: cached.expiresAt,
           summaryJson: cached.summaryJson as Prisma.InputJsonValue,
           ...(cached.previewSubgraphJson ? { previewSubgraphJson: cached.previewSubgraphJson as Prisma.InputJsonValue } : {}),
-          completedAt: new Date(),
-        } });
+          completedAt: now,
+        }, now);
         return;
       }
       const claimed = await prisma.computationJob.updateMany({
@@ -249,14 +293,11 @@ const bullWorker = new BullWorker<{ jobId: string }>(
           void Promise.resolve().then(action).then(resolve).catch(async (err: unknown) => {
             logger.error({ err, jobId }, 'Worker job failed');
             try {
-              await prisma.computationJob.updateMany({
-                where: waiters,
-                data: {
-                  status: 'FAILED',
-                  errorCode,
-                  errorMessage: err instanceof Error ? err.message : 'Không thể hoàn tất tác vụ',
-                  completedAt: new Date(),
-                },
+              await updateWaitersTerminal({
+                status: 'FAILED',
+                errorCode,
+                errorMessage: err instanceof Error ? err.message : 'Không thể hoàn tất tác vụ',
+                completedAt: new Date(),
               });
             } catch (dbError) {
               logger.error({ err: dbError, jobId }, 'Could not persist failed job status');
@@ -268,14 +309,11 @@ const bullWorker = new BullWorker<{ jobId: string }>(
         const timer = setTimeout(() => {
           finish(async () => {
             await tw.terminate();
-            await prisma.computationJob.updateMany({
-              where: waiters,
-              data: {
-                status: 'TIMEOUT',
-                errorCode: 'JOB_TIMEOUT',
-                errorMessage: `Tác vụ vượt quá giới hạn thời gian (${timeoutMs} ms)`,
-                completedAt: new Date(),
-              },
+            await updateWaitersTerminal({
+              status: 'TIMEOUT',
+              errorCode: 'JOB_TIMEOUT',
+              errorMessage: `Tác vụ vượt quá giới hạn thời gian (${timeoutMs} ms)`,
+              completedAt: new Date(),
             });
           });
         }, timeoutMs);
@@ -330,7 +368,12 @@ const bullWorker = new BullWorker<{ jobId: string }>(
                 : undefined;
 
               const persistResult = () => prisma.$transaction(async (tx) => {
-                const updated = await tx.computationJob.updateMany({
+                await tx.computationJob.updateMany({
+                  where: { ...waiters, startedAt: null },
+                  data: { startedAt: now },
+                });
+                const updated = await tx.computationJob.updateManyAndReturn({
+                  select: { id: true },
                   where: waiters,
                   data: {
                     status: 'COMPLETED',
@@ -342,7 +385,7 @@ const bullWorker = new BullWorker<{ jobId: string }>(
                     completedAt: now,
                   },
                 });
-                if (updated.count === 0) return;
+                if (updated.length === 0) return [] as string[];
 
                 const cache = await tx.computationCache.upsert({
                   where: { cacheKey },
@@ -375,25 +418,32 @@ const bullWorker = new BullWorker<{ jobId: string }>(
                   where: { outputStorageKey, status: 'COMPLETED' },
                   data: { cacheId: cache.id },
                 });
+                return updated.map((row) => row.id);
               });
+              let completedIds: string[] = [];
               try {
-                await persistResult();
+                completedIds = await persistResult();
               } catch (err) {
                 // The pool can discover a dropped connection only on its next write.
                 // The transaction only updates active waiters, so replay is safe
                 // even when the first commit succeeded but its reply was lost.
                 if ((err as { code?: string }).code !== 'P1017') throw err;
-                await persistResult();
+                completedIds = await persistResult();
+                if (completedIds.length === 0) {
+                  const committed = await prisma.computationJob.findMany({
+                    where: { outputStorageKey, status: 'COMPLETED' },
+                    select: { id: true },
+                  });
+                  completedIds = committed.map((row) => row.id);
+                }
               }
+              await publishTerminalJobs(completedIds);
             } else {
-              await prisma.computationJob.updateMany({
-                where: waiters,
-                data: {
-                  status: 'FAILED',
-                  errorCode: msg.errorCode || 'WORKER_EXECUTION_ERROR',
-                  errorMessage: msg.errorMessage || 'Lỗi thực thi thuật toán',
-                  completedAt: new Date(),
-                },
+              await updateWaitersTerminal({
+                status: 'FAILED',
+                errorCode: msg.errorCode || 'WORKER_EXECUTION_ERROR',
+                errorMessage: msg.errorMessage || 'Lỗi thực thi thuật toán',
+                completedAt: new Date(),
               });
             }
           }, 'PERSISTENCE_ERROR');
@@ -402,14 +452,11 @@ const bullWorker = new BullWorker<{ jobId: string }>(
         tw.on('error', (err) => {
           finish(async () => {
             if (!threadEntry.cancelled) {
-              await prisma.computationJob.updateMany({
-                where: waiters,
-                data: {
-                  status: 'FAILED',
-                  errorCode: 'WORKER_CRASHED',
-                  errorMessage: err.message,
-                  completedAt: new Date(),
-                },
+              await updateWaitersTerminal({
+                status: 'FAILED',
+                errorCode: 'WORKER_CRASHED',
+                errorMessage: err.message,
+                completedAt: new Date(),
               });
             }
           });
@@ -418,14 +465,11 @@ const bullWorker = new BullWorker<{ jobId: string }>(
         tw.on('exit', (code) => {
           finish(async () => {
             if (!threadEntry.cancelled) {
-              await prisma.computationJob.updateMany({
-                where: waiters,
-                data: {
-                  status: 'FAILED',
-                  errorCode: 'WORKER_CRASHED',
-                  errorMessage: `Worker thread kết thúc khi chưa trả kết quả (exit code ${code})`,
-                  completedAt: new Date(),
-                },
+              await updateWaitersTerminal({
+                status: 'FAILED',
+                errorCode: 'WORKER_CRASHED',
+                errorMessage: `Worker thread kết thúc khi chưa trả kết quả (exit code ${code})`,
+                completedAt: new Date(),
               });
             }
           });
@@ -439,19 +483,31 @@ const bullWorker = new BullWorker<{ jobId: string }>(
   }
 );
 
+bullWorker.on('error', (err) => {
+  logger.error({ err }, 'BullMQ worker error');
+});
+
 bullWorker.on('failed', async (bullJob, err) => {
   const jobId = bullJob?.data?.jobId;
   if (!jobId) return;
-  await prisma.computationJob
-    .updateMany({
+  const now = new Date();
+  await prisma.$transaction(async (tx) => {
+    await tx.computationJob.updateMany({
+      where: { id: jobId, status: { in: ['PENDING', 'RUNNING'] }, startedAt: null },
+      data: { startedAt: now },
+    });
+    return tx.computationJob.updateManyAndReturn({
+      select: { id: true },
       where: { id: jobId, status: { in: ['PENDING', 'RUNNING'] } },
       data: {
         status: 'FAILED',
         errorCode: 'WORKER_CRASHED',
         errorMessage: err?.message || 'BullMQ job failed',
-        completedAt: new Date(),
+        completedAt: now,
       },
-    })
+    });
+  })
+    .then((rows) => publishTerminalJobs(rows.map((r) => r.id)))
     .catch(() => {});
 });
 

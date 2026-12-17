@@ -58,6 +58,33 @@ describe('Artifact streaming', () => {
     }
   });
 
+  it.each(['txt', 'csv', 'json'] as const)('omits Bellman-Ford UNREACHABLE side-branch negative cycle in %s stream', async format => {
+    const bfUnreachable = {
+      ...artifact,
+      requestedAlgorithmId: 'bellman_ford',
+      resolvedAlgorithmId: 'bellman_ford',
+      result: {
+        status: 'UNREACHABLE',
+        hasNegativeCycle: true,
+        affectedVertices: [2, 3],
+        cycleVertices: [2, 3, 2],
+        cycleEdgeIds: ['2>3:-1000', '3>2:-1000'],
+        visitedVertices: [1],
+      },
+    };
+    const actual = await collect(streamArtifact(chunked(bfUnreachable), format, labels));
+    const expected = formatArtifactOutput(bfUnreachable, format, labels).content;
+    expect(format === 'json' ? JSON.parse(actual) : actual).toEqual(format === 'json' ? JSON.parse(expected) : expected);
+    if (format === 'txt') {
+      expect(actual).not.toContain('PATH:');
+      expect(actual).not.toContain('EDGES');
+      expect(actual).toContain('VERTICES (1): Hà Nội 😀');
+    } else if (format === 'csv') {
+      expect(actual).not.toContain('edge,');
+      expect(actual).toContain('visit,1,"Hà Nội 😀",');
+    }
+  });
+
   it('starts output before consuming the whole source and closes it when the client cancels', async () => {
     let destroyed = false;
     let sent = false;

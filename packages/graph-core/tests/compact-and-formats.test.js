@@ -56,6 +56,56 @@ describe('Compact Graph CSR & ArrayBuffer Budget', () => {
       expect(csrRes).toEqual(stdRes);
     }
   });
+
+  it('matches standard BFS and Dijkstra summaryParams identically for graphs with n > 30', () => {
+    const edges = [];
+    for (let i = 1; i < 35; i++) {
+      edges.push(`${i} ${i + 1} 2`);
+    }
+    const g35 = canonicalizeGraph(
+      parseGraphInput(`35 ${edges.length}\n${edges.join('\n')}`, { directed: false, weighted: true }).graph
+    );
+    const csr35 = buildCompactGraph(g35);
+
+    for (const [algoId, params] of [
+      ['bfs', { source: 1 }],
+      ['bfs', { source: 1, target: 35 }],
+      ['dijkstra', { source: 1, target: 35 }],
+    ]) {
+      const it = ALGORITHM_REGISTRY[algoId].run(g35, params, { recordSteps: false });
+      let stdRes;
+      while (true) {
+        const s = it.next();
+        if (s.done) {
+          stdRes = s.value;
+          break;
+        }
+      }
+      const csrRes = runCompactAlgorithm(csr35, algoId, params);
+      expect(csrRes).toEqual(stdRes);
+    }
+  });
+
+  it('validates bounds, negative-edge Dijkstra, and directed Kruskal in CompactGraph', () => {
+    const gNeg = canonicalizeGraph(
+      parseGraphInput('3 2\n1 2 -5\n2 3 4', { directed: true, weighted: true }).graph
+    );
+    const csrNeg = buildCompactGraph(gNeg);
+    expect(csrNeg.hasNegativeEdge).toBe(true);
+    expect(() => runCompactAlgorithm(csrNeg, 'dijkstra', { source: 1, target: 2 })).toThrow('err.dijkstra_negative');
+
+    const gDirected = canonicalizeGraph(
+      parseGraphInput('3 2\n1 2 1\n2 3 2', { directed: true, weighted: true }).graph
+    );
+    const csrDirected = buildCompactGraph(gDirected);
+    expect(() => runCompactAlgorithm(csrDirected, 'kruskal', {})).toThrow('err.mst_directed');
+
+    expect(() => runCompactAlgorithm(csrDirected, 'bfs', { source: 999 })).toThrow(RangeError);
+    expect(() => runCompactAlgorithm(csrDirected, 'bfs', { source: 1, target: 999 })).toThrow(RangeError);
+    expect(() => runCompactAlgorithm(csrDirected, 'bfs', { source: 1.5 })).toThrow(RangeError);
+    expect(() => runCompactAlgorithm(csrDirected, 'dijkstra', { source: 999 })).toThrow(RangeError);
+    expect(() => runCompactAlgorithm(csrDirected, 'dijkstra', { source: 1, target: 0 })).toThrow(RangeError);
+  });
 });
 
 describe('Streaming Parser, Custom Labels, Multi-format Export & Subgraph Preview', () => {
@@ -67,12 +117,13 @@ describe('Streaming Parser, Custom Labels, Multi-format Export & Subgraph Previe
     for (const invalid of ['{"edges":[[1,2],]}', '{"edges":[', '{"edges":[[1,2]]}true']) {
       expect((await parseGraphStream([invalid], options)).ok).toBe(false);
     }
-    async function* tooLong() {
+    async function* tooLarge() {
       yield '{"edges":[\n';
-      yield ' '.repeat(65);
-      throw new Error('read beyond oversized line');
+      yield ' '.repeat(13 * 1024 * 1024);
+      yield ' '.repeat(13 * 1024 * 1024);
+      throw new Error('read beyond oversized upload');
     }
-    expect((await parseGraphStream(tooLong(), options)).error).toMatchObject({ line: 2, reason: 'Dòng JSON vượt giới hạn độ dài' });
+    expect((await parseGraphStream(tooLarge(), options)).error).toMatchObject({ reason: 'File JSON vượt giới hạn dung lượng' });
   });
   it('rejects lines exceeding MAX_LINE_LENGTH without reading further', async () => {
     const longLine = '1 '.repeat(3000);
@@ -168,5 +219,167 @@ describe('Streaming Parser, Custom Labels, Multi-format Export & Subgraph Previe
     expect(preview).toBeTruthy();
     expect(preview.n).toBe(3);
     expect(preview.displayLabels).toEqual({ 1: '1', 2: '50', 3: '250' });
+  });
+
+  it('sorts all-non-negative-integer 1..10 labels numerically in CSV/JSON while preserving UTF-16 sort for string labels', async () => {
+    const chainEdges = Array.from({ length: 9 }, (_, i) => [i + 1, i + 2]);
+    const txtInput = `10 9\n${chainEdges.map(([u, v]) => `${u} ${v}`).join('\n')}`;
+    const csvInput = chainEdges.map(([u, v]) => `${u},${v}`).join('\n');
+    const jsonInput = JSON.stringify({ edges: chainEdges });
+
+    const txtRes = await parseGraphStream(linesFromString(txtInput), { inputFormat: 'TXT_EDGE_LIST' });
+    const csvRes = await parseGraphStream(linesFromString(csvInput), { inputFormat: 'CSV' });
+    const jsonRes = await parseGraphStream(linesFromString(jsonInput), { inputFormat: 'JSON' });
+
+    expect(txtRes.ok).toBe(true);
+    expect(csvRes.ok).toBe(true);
+    expect(jsonRes.ok).toBe(true);
+
+    expect(csvRes.hasCustomLabels).toBe(false);
+    expect(csvRes.labelMap).toBeNull();
+    expect(csvRes.graphHash).toBe(txtRes.graphHash);
+
+    expect(jsonRes.hasCustomLabels).toBe(false);
+    expect(jsonRes.labelMap).toBeNull();
+    expect(jsonRes.graphHash).toBe(txtRes.graphHash);
+
+    const bfsRes = runCompactAlgorithm(buildCompactGraph(csvRes.canonicalGraph), 'bfs', { source: 2, target: 10 });
+    expect(bfsRes.status).toBe('FOUND');
+    expect(bfsRes.hops).toBe(8);
+
+    const strCsv = await parseGraphStream('HN,DN\nDN,HCM', { inputFormat: 'CSV' });
+    expect(strCsv.ok).toBe(true);
+    expect(strCsv.labelMap).toEqual([null, 'DN', 'HCM', 'HN']);
+  });
+
+  it('parses minified single-line JSON > 4096 chars, UTF-8 BOM across formats, and plain string inputs', async () => {
+    const manyEdges = Array.from({ length: 450 }, (_, i) => [i + 1, i + 2]);
+    const minifiedJson = JSON.stringify({ edges: manyEdges });
+    expect(minifiedJson.length).toBeGreaterThan(4096);
+
+    const minRes = await parseGraphStream([minifiedJson], { inputFormat: 'JSON', jsonChunks: true });
+    expect(minRes.ok).toBe(true);
+    expect(minRes.canonicalGraph.n).toBe(451);
+
+    expect((await parseGraphStream(['\uFEFF{"edges":[[1,2]]}'], { inputFormat: 'JSON', jsonChunks: true })).ok).toBe(true);
+    expect((await parseGraphStream(linesFromString('\uFEFF2 1\n1 2'), { inputFormat: 'TXT_EDGE_LIST' })).ok).toBe(true);
+    expect((await parseGraphStream(linesFromString('\uFEFFu,v\n1,2'), { inputFormat: 'CSV' })).ok).toBe(true);
+
+    const txtStr = await parseGraphStream('2 1\n1 2', { inputFormat: 'TXT_EDGE_LIST' });
+    const csvStr = await parseGraphStream('1,2', { inputFormat: 'CSV' });
+    const jsonStr = await parseGraphStream('{"edges":[[1,2]]}', { inputFormat: 'JSON' });
+    expect(txtStr.ok).toBe(true);
+    expect(csvStr.ok).toBe(true);
+    expect(jsonStr.ok).toBe(true);
+    expect(csvStr.graphHash).toBe(txtStr.graphHash);
+    expect(jsonStr.graphHash).toBe(txtStr.graphHash);
+  });
+
+  it('rejects 3-column unweighted CSV, empty/object JSON vertex labels, and array/object JSON weights', async () => {
+    expect((await parseGraphStream(linesFromString('1,2,999'), { inputFormat: 'CSV', weighted: false })).ok).toBe(false);
+    expect((await parseGraphStream(['{"edges":[["","B"]]}'], { inputFormat: 'JSON', jsonChunks: true })).ok).toBe(false);
+    expect((await parseGraphStream(['{"edges":[[{},"C"]]}'], { inputFormat: 'JSON', jsonChunks: true })).ok).toBe(false);
+    expect((await parseGraphStream(['{"vertices":["","B"],"edges":[["A","B"]]}'], { inputFormat: 'JSON', jsonChunks: true })).ok).toBe(false);
+    expect((await parseGraphStream(['{"vertices":[{},"C"],"edges":[["A","C"]]}'], { inputFormat: 'JSON', jsonChunks: true })).ok).toBe(false);
+    expect((await parseGraphStream(['{"weighted":true,"edges":[[1,2,[2]]]}'], { inputFormat: 'JSON', jsonChunks: true })).ok).toBe(false);
+    expect((await parseGraphStream(['{"edges":[[1,2,[2]]]}'], { inputFormat: 'JSON', jsonChunks: true })).ok).toBe(false);
+  });
+
+  it('escapes quotes in CSV export and omits Bellman-Ford UNREACHABLE side-branch cycles in TXT/CSV', () => {
+    const labelMap = [null, 'A"1', 'B"2'];
+    const foundArtifact = {
+      jobId: 'job-quote',
+      graphHash: 'h1',
+      requestedAlgorithmId: 'dijkstra',
+      resolvedAlgorithmId: 'dijkstra',
+      computeTimeMs: 1,
+      result: {
+        status: 'FOUND',
+        pathVertices: [1, 2],
+        pathEdgeIds: ['1>2:1000'],
+      },
+    };
+    const foundCsv = formatArtifactOutput(foundArtifact, 'csv', labelMap).content;
+    expect(foundCsv).toContain('edge,"A""1","B""2",1');
+
+    const visitArtifact = {
+      ...foundArtifact,
+      result: { status: 'FOUND', order: [1] },
+    };
+    const visitCsv = formatArtifactOutput(visitArtifact, 'csv', labelMap).content;
+    expect(visitCsv).toContain('visit,1,"A""1",');
+
+    const unreachableBfArtifact = {
+      jobId: 'job-bf-unreach',
+      graphHash: 'h2',
+      requestedAlgorithmId: 'bellman_ford',
+      resolvedAlgorithmId: 'bellman_ford',
+      computeTimeMs: 3,
+      result: {
+        status: 'UNREACHABLE',
+        hasNegativeCycle: true,
+        affectedVertices: [2, 3],
+        cycleVertices: [2, 3, 2],
+        cycleEdgeIds: ['2>3:-1000', '3>2:-1000'],
+        visitedVertices: [1],
+      },
+    };
+    const bfTxt = formatArtifactOutput(unreachableBfArtifact, 'txt').content;
+    expect(bfTxt).toContain('# Status: UNREACHABLE');
+    expect(bfTxt).not.toContain('PATH:');
+    expect(bfTxt).not.toContain('EDGES');
+    expect(bfTxt).toContain('VERTICES (1): 1');
+
+    const bfCsv = formatArtifactOutput(unreachableBfArtifact, 'csv').content;
+    expect(bfCsv).not.toContain('edge,');
+    expect(bfCsv).toContain('visit,1,"1",');
+  });
+
+  it('respects maxVertices vertex budget when adding edges in extractPreviewSubgraph', async () => {
+    const large = generateSampleGraph({ type: 'tree', n: 250, weighted: true, seed: 11 });
+    const parsedLarge = await parseGraphStream(linesFromString(large.rawInput), {
+      inputFormat: 'TXT_EDGE_LIST',
+      directed: false,
+      weighted: true,
+    });
+    expect(parsedLarge.ok).toBe(true);
+
+    const preview = extractPreviewSubgraph(
+      {
+        treeVertices: [1, 2, 3, 4],
+        treeEdgeIds: ['1-2:1000', '3-4:1000', '5-6:1000'],
+      },
+      parsedLarge.canonicalGraph,
+      null,
+      5
+    );
+    expect(preview).not.toBeNull();
+    expect(preview.n).toBe(4);
+    expect(preview.edgeCount).toBe(2);
+  });
+
+  it('returns null from extractPreviewSubgraph when bellman_ford returns UNREACHABLE with side-branch negative cycle on large graph', async () => {
+    const large = generateSampleGraph({ type: 'tree', n: 250, weighted: true, seed: 13 });
+    const parsedLarge = await parseGraphStream(linesFromString(large.rawInput), {
+      inputFormat: 'TXT_EDGE_LIST',
+      directed: true,
+      weighted: true,
+    });
+    expect(parsedLarge.ok).toBe(true);
+
+    const preview = extractPreviewSubgraph(
+      {
+        status: 'UNREACHABLE',
+        algorithmId: 'bellman_ford',
+        hasNegativeCycle: true,
+        affectedVertices: [2, 3],
+        cycleVertices: [2, 3, 2],
+        cycleEdgeIds: ['2>3:-1000', '3>2:-1000'],
+      },
+      parsedLarge.canonicalGraph,
+      null,
+      200
+    );
+    expect(preview).toBeNull();
   });
 });

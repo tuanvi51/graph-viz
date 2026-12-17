@@ -167,4 +167,35 @@ describe('buildCacheKey', () => {
     });
     expect(bumped.cacheKey).not.toBe(kDij.cacheKey);
   });
+
+  it('normalizes prim empty source, rejects dfs 0 vertices, and enforces shared jobParamsSchema bounds', async () => {
+    const { primAlgorithm, dfsAlgorithm, canonicalizeGraph, parseGraphInput } = await import('../src/index.js');
+    const { jobParamsSchema, pairQuerySchema } = await import('@prj/shared');
+
+    const gUndir = canonicalizeGraph(parseGraphInput('3 2\n1 2 5\n2 3 7', { directed: false, weighted: true }).graph);
+    expect(primAlgorithm.validate(gUndir, { source: '' }).ok).toBe(true);
+    const primRes = (() => {
+      const it = primAlgorithm.run(gUndir, { source: '' }, { recordSteps: false });
+      while (true) { const s = it.next(); if (s.done) return s.value; }
+    })();
+    expect(primRes.treeCount).toBe(1);
+    expect(primRes.treeVertices).toEqual([1, 2, 3]);
+    expect(primRes.params.source).toBe(1);
+
+    expect(dfsAlgorithm.validate(gUndir, { target: 0 }).ok).toBe(false);
+    expect(dfsAlgorithm.validate(gUndir, { source: 0, target: 0 }).ok).toBe(false);
+
+    expect(jobParamsSchema.parse({ source: '', target: '' })).toEqual({});
+    expect(jobParamsSchema.parse({ source: null, target: undefined })).toEqual({});
+    expect(jobParamsSchema.parse({ source: ' 2 ', target: 3 })).toEqual({ source: 2, target: 3 });
+    expect(jobParamsSchema.safeParse({ source: true }).success).toBe(false);
+    expect(jobParamsSchema.safeParse({ target: [2] }).success).toBe(false);
+    expect(jobParamsSchema.safeParse({ source: { v: 1 } }).success).toBe(false);
+    expect(jobParamsSchema.safeParse({ source: '1.5' }).success).toBe(false);
+    expect(jobParamsSchema.safeParse({ source: 1e25 }).success).toBe(false);
+    expect(jobParamsSchema.safeParse({ source: 100001 }).success).toBe(false);
+    expect(pairQuerySchema.safeParse({ u: 1, v: 1001 }).success).toBe(false);
+    expect(pairQuerySchema.safeParse({ u: true, v: 2 }).success).toBe(false);
+    expect(pairQuerySchema.parse({ u: '1', v: '1000' })).toEqual({ u: 1, v: 1000 });
+  });
 });

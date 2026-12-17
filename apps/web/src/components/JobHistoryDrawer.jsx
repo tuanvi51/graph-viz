@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { VI, formatMessage } from '../config/vi.js';
 import {
   cancelServerJob,
@@ -6,6 +6,7 @@ import {
   listServerJobs,
   queryFloydServerPair,
 } from '../services/jobService.js';
+import { useModalDialog } from '../utils/useModalDialog.js';
 
 const JOB_STATUS_LABELS = {
   PENDING: 'Đang chờ',
@@ -26,7 +27,12 @@ export default function JobHistoryDrawer({ isOpen, onClose, onPreviewSubgraph })
   const [pairU, setPairU] = useState('1');
   const [pairV, setPairV] = useState('2');
   const [pairResult, setPairResult] = useState(null);
+  const [pairQuerying, setPairQuerying] = useState(false);
   const [error, setError] = useState('');
+
+  const dialogRef = useRef(null);
+  const pairTargetRef = useRef(null);
+  pairTargetRef.current = pairTargetJobId;
 
   const fetchJobs = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoading(true);
@@ -59,14 +65,11 @@ export default function JobHistoryDrawer({ isOpen, onClose, onPreviewSubgraph })
     return () => window.clearTimeout(timer);
   }, [isOpen, jobs, fetchJobs]);
 
-  useEffect(() => {
-    if (!isOpen) return undefined;
-    const onKey = (e) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, onClose]);
+  useModalDialog({
+    isOpen,
+    onClose,
+    dialogRef,
+  });
 
   if (!isOpen) return null;
 
@@ -110,6 +113,24 @@ export default function JobHistoryDrawer({ isOpen, onClose, onPreviewSubgraph })
     }
   };
 
+  const handleQueryPair = async (jobId) => {
+    if (pairQuerying) return;
+    setError('');
+    setPairQuerying(true);
+    try {
+      const pair = await queryFloydServerPair(jobId, Number(pairU), Number(pairV));
+      if (pairTargetRef.current === jobId) {
+        setPairResult(pair);
+      }
+    } catch (err) {
+      if (pairTargetRef.current === jobId) {
+        setError(err?.message || 'Không truy vấn được cặp đỉnh.');
+      }
+    } finally {
+      setPairQuerying(false);
+    }
+  };
+
   return (
     <div
       className="modal-backdrop"
@@ -119,35 +140,67 @@ export default function JobHistoryDrawer({ isOpen, onClose, onPreviewSubgraph })
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="modal-card modal-wide"
         role="dialog"
         aria-modal="true"
         aria-labelledby="job-history-title"
       >
-        <div className="modal-header">
-          <h2 id="job-history-title" style={{ margin: 0, fontSize: '1.05rem' }}>
-            Lịch sử chạy trên Server
-          </h2>
-          <div className="row-wrap">
-            <button type="button" onClick={() => fetchJobs()} disabled={loading}>
+        <div className="pro-modal-header">
+          <div className="pro-modal-badge" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="10" />
+              <polyline points="12 6 12 12 16 14" />
+            </svg>
+          </div>
+          <div className="pro-modal-title-group">
+            <h2 id="job-history-title" className="pro-modal-title">
+              Lịch sử chạy trên Server
+            </h2>
+            <p className="pro-modal-subtitle">
+              Theo dõi tiến độ tác vụ bất đồng bộ, truy vấn cặp đỉnh Floyd và tải file kết quả.
+            </p>
+          </div>
+          <div className="pro-header-actions">
+            <button type="button" className="btn-sm" onClick={() => fetchJobs()} disabled={loading}>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <polyline points="23 4 23 10 17 10" />
+                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+              </svg>
               Làm mới
             </button>
             <button type="button" className="icon-btn" onClick={onClose} aria-label="Đóng lịch sử">
-              ✕
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
             </button>
           </div>
         </div>
 
         {error && (
-          <div className="alert-box alert-error" role="alert" style={{ marginBottom: 10 }}>
+          <div className="alert-box alert-error" role="alert" style={{ marginBottom: 12 }}>
             {error}
           </div>
         )}
 
         {loading ? (
-          <div className="muted-note">Đang tải lịch sử tác vụ...</div>
+          <div className="empty-state-box">
+            <svg className="spin-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2.3" strokeLinecap="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+            </svg>
+            <span>Đang tải lịch sử tác vụ...</span>
+          </div>
         ) : jobs.length === 0 ? (
-          <div className="muted-note">Chưa có tác vụ nào được chạy trên server.</div>
+          <div className="empty-state-box">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" />
+              <polyline points="12 6 12 12 16 14" />
+            </svg>
+            <strong>Chưa có tác vụ nào chạy trên Server</strong>
+            <span className="muted-note">Bạn có thể bấm "Chạy Server" hoặc mở mục "File lớn" để gửi tác vụ bất đồng bộ.</span>
+          </div>
         ) : (
           <div className="saved-list">
             {jobs.map((job) => {
@@ -162,104 +215,120 @@ export default function JobHistoryDrawer({ isOpen, onClose, onPreviewSubgraph })
 
               return (
                 <div key={job.id} className="saved-item">
-                  <div className="saved-item-main">
-                    <div className="row-wrap" style={{ gap: 6 }}>
-                      <span className="saved-item-title">
-                        {job.graphTitle || 'Đồ thị đã xóa'} — {algoLabel}
-                      </span>
-                      <span className={`job-pill job-pill-${job.status}`}>
-                        {JOB_STATUS_LABELS[job.status] || job.status}
-                      </span>
-                      {job.cacheHit && <span className="job-pill job-pill-CACHE">Cache Hit</span>}
-                    </div>
-                    {summaryText && (
-                      <div style={{ fontSize: '0.82rem', marginTop: 4 }}>{summaryText}</div>
-                    )}
-                    {job.errorMessage && (
-                      <div style={{ fontSize: '0.82rem', color: '#b91c1c', marginTop: 4 }}>
-                        {job.errorMessage}
-                      </div>
-                    )}
-                    <div className="muted-note" style={{ fontSize: '0.75rem', marginTop: 2 }}>
-                      {new Date(job.createdAt).toLocaleString('vi-VN')}
-                      {job.summaryJson?.computeTimeMs !== undefined
-                        ? ` • ${job.summaryJson.computeTimeMs} ms`
-                        : ''}
-                    </div>
-                  </div>
-                  <div className="saved-item-actions">
-                    {isActive && (
-                      <button
-                        type="button"
-                        className="danger-outline"
-                        disabled={busyId === job.id}
-                        onClick={() => handleCancel(job.id)}
-                      >
-                        Hủy
-                      </button>
-                    )}
-                    {job.status === 'COMPLETED' && job.resolvedAlgorithmId === 'floyd_warshall' && job.artifactAvailable && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPairTargetJobId(pairTargetJobId === job.id ? null : job.id);
-                          setPairResult(null);
-                        }}
-                      >
-                        Hỏi cặp (u, v)
-                      </button>
-                    )}
-                    {job.status === 'COMPLETED' && job.previewSubgraph && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onPreviewSubgraph?.(job.previewSubgraph);
-                          onClose();
-                        }}
-                      >
-                        Xem Preview
-                      </button>
-                    )}
-                    {job.status === 'COMPLETED' && job.artifactAvailable && (
-                      <>
-                        <button
-                          type="button"
-                          className="primary"
-                          disabled={busyId === job.id}
-                          onClick={() => handleDownload(job.id, 'json')}
-                        >
-                          JSON
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyId === job.id}
-                          onClick={() => handleDownload(job.id, 'txt')}
-                        >
-                          TXT
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyId === job.id}
-                          onClick={() => handleDownload(job.id, 'csv')}
-                        >
-                          CSV
-                        </button>
-                      </>
-                    )}
-                    {job.status === 'COMPLETED' && !job.artifactAvailable && (
-                      <span className="muted-note">File hết hạn</span>
-                    )}
-                  </div>
-                  {pairTargetJobId === job.id && (
-                    <div className="account-save-box" style={{ width: '100%', marginTop: 6 }}>
+                  <div className="saved-item-row">
+                    <div className="saved-item-main">
                       <div className="row-wrap" style={{ gap: 6 }}>
-                        <span style={{ fontSize: '0.8rem' }}>Cặp (u → v):</span>
+                        <span className="saved-item-title">
+                          {job.graphTitle || 'Đồ thị đã xóa'} — {algoLabel}
+                        </span>
+                        <span className={`job-pill job-pill-${job.status}`}>
+                          {JOB_STATUS_LABELS[job.status] || job.status}
+                        </span>
+                        {job.cacheHit && <span className="job-pill job-pill-CACHE">Cache Hit</span>}
+                      </div>
+                      {summaryText && (
+                        <div style={{ fontSize: '0.82rem', color: '#334155' }}>{summaryText}</div>
+                      )}
+                      {job.errorMessage && (
+                        <div style={{ fontSize: '0.82rem', color: '#b91c1c' }}>
+                          {job.errorMessage}
+                        </div>
+                      )}
+                      <div className="muted-note" style={{ fontSize: '0.75rem' }}>
+                        {new Date(job.createdAt).toLocaleString('vi-VN')}
+                        {job.summaryJson?.computeTimeMs !== undefined
+                          ? ` • ${job.summaryJson.computeTimeMs} ms`
+                          : ''}
+                      </div>
+                    </div>
+
+                    <div className="saved-item-actions">
+                      {isActive && (
+                        <button
+                          type="button"
+                          className="btn-sm danger-outline"
+                          disabled={busyId === job.id}
+                          onClick={() => handleCancel(job.id)}
+                        >
+                          Hủy
+                        </button>
+                      )}
+                      {job.status === 'COMPLETED' &&
+                        job.resolvedAlgorithmId === 'floyd_warshall' &&
+                        job.artifactAvailable && (
+                          <button
+                            type="button"
+                            className="btn-sm secondary-soft"
+                            onClick={() => {
+                              setPairTargetJobId(pairTargetJobId === job.id ? null : job.id);
+                              setPairResult(null);
+                            }}
+                          >
+                            Hỏi cặp (u, v)
+                          </button>
+                        )}
+                      {job.status === 'COMPLETED' && job.previewSubgraph && (
+                        <button
+                          type="button"
+                          className="btn-sm secondary-soft"
+                          onClick={() => {
+                            onPreviewSubgraph?.(job.previewSubgraph);
+                            onClose();
+                          }}
+                        >
+                          Xem Preview
+                        </button>
+                      )}
+                      {job.status === 'COMPLETED' && job.artifactAvailable && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn-sm primary"
+                            disabled={busyId === job.id}
+                            onClick={() => handleDownload(job.id, 'json')}
+                          >
+                            JSON
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-sm"
+                            disabled={busyId === job.id}
+                            onClick={() => handleDownload(job.id, 'txt')}
+                          >
+                            TXT
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-sm"
+                            disabled={busyId === job.id}
+                            onClick={() => handleDownload(job.id, 'csv')}
+                          >
+                            CSV
+                          </button>
+                        </>
+                      )}
+                      {job.status === 'COMPLETED' && !job.artifactAvailable && (
+                        <span className="muted-note">File hết hạn</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {pairTargetJobId === job.id && (
+                    <div className="account-save-box">
+                      <div className="row-wrap" style={{ gap: 6 }}>
+                        <span style={{ fontSize: '0.81rem', fontWeight: 600 }}>Cặp đỉnh (u → v):</span>
                         <input
                           type="number"
                           min={1}
                           value={pairU}
                           onChange={(e) => setPairU(e.target.value)}
-                          style={{ width: 64 }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleQueryPair(job.id);
+                            }
+                          }}
+                          style={{ width: 72, padding: '5px 8px' }}
                           aria-label="Đỉnh u"
                         />
                         <span>→</span>
@@ -268,22 +337,22 @@ export default function JobHistoryDrawer({ isOpen, onClose, onPreviewSubgraph })
                           min={1}
                           value={pairV}
                           onChange={(e) => setPairV(e.target.value)}
-                          style={{ width: 64 }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleQueryPair(job.id);
+                            }
+                          }}
+                          style={{ width: 72, padding: '5px 8px' }}
                           aria-label="Đỉnh v"
                         />
                         <button
                           type="button"
-                          className="primary"
-                          onClick={async () => {
-                            try {
-                              const pair = await queryFloydServerPair(job.id, Number(pairU), Number(pairV));
-                              setPairResult(pair);
-                            } catch (err) {
-                              setError(err?.message || 'Không truy vấn được cặp đỉnh.');
-                            }
-                          }}
+                          className="btn-sm primary"
+                          disabled={pairQuerying}
+                          onClick={() => void handleQueryPair(job.id)}
                         >
-                          Truy vấn
+                          {pairQuerying ? 'Đang hỏi...' : 'Truy vấn'}
                         </button>
                       </div>
                       {pairResult && (
@@ -302,9 +371,9 @@ export default function JobHistoryDrawer({ isOpen, onClose, onPreviewSubgraph })
         )}
 
         {nextCursor && (
-          <div style={{ marginTop: 12, textAlign: 'center' }}>
+          <div style={{ marginTop: 14, textAlign: 'center' }}>
             <button type="button" onClick={handleLoadMore} disabled={loadingMore}>
-              {loadingMore ? 'Đang tải...' : 'Tải thêm'}
+              {loadingMore ? 'Đang tải...' : 'Tải thêm lịch sử'}
             </button>
           </div>
         )}

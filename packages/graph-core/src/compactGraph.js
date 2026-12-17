@@ -44,6 +44,12 @@ export function assertArrayBufferBudget(
   return { totalBytes, arcCount };
 }
 
+function assertVertex(v, n, label = 'vertex') {
+  if (!Number.isInteger(v) || v < 1 || v > n) {
+    throw new RangeError(`${label} (${v}) phải là số nguyên trong [1, ${n}]`);
+  }
+}
+
 export function formatStableEdgeKeyFromParts(directed, weighted, u, v, weightUnits) {
   const pair = directed ? `${u}>${v}` : `${Math.min(u, v)}-${Math.max(u, v)}`;
   return weighted ? `${pair}:${weightUnits}` : pair;
@@ -69,6 +75,8 @@ export function buildCompactGraph(graph, maxBytes = SERVER_LIMITS.MAX_ARRAYBUFFE
 
   for (let i = 0; i < m; i++) {
     const e = edges[i];
+    assertVertex(e.u, n, 'edge.u');
+    assertVertex(e.v, n, 'edge.v');
     edgeU[i] = e.u;
     edgeV[i] = e.v;
     edgeWeight[i] = e.weightUnits;
@@ -130,11 +138,14 @@ export function buildCompactGraph(graph, maxBytes = SERVER_LIMITS.MAX_ARRAYBUFFE
     edgeIndex.set(tmpEi, start);
   }
 
+  const hasNegativeEdge = Boolean(graph.hasNegativeEdge || edgeWeight.some((w) => w < 0));
+
   return {
     n,
     m,
     directed,
     weighted,
+    hasNegativeEdge,
     estimatedBytes: totalBytes,
     head,
     to,
@@ -163,8 +174,10 @@ export function runCompactAlgorithm(csr, algorithmId, params = {}) {
   const n = csr.n;
   if (algorithmId === 'bfs') {
     const source = Number(params.source ?? 1);
+    assertVertex(source, n, 'source');
     const hasTarget = params.target !== undefined && params.target !== null && params.target !== '';
     const target = hasTarget ? Number(params.target) : null;
+    if (hasTarget) assertVertex(target, n, 'target');
 
     if (hasTarget && source === target) {
       return {
@@ -256,7 +269,7 @@ export function runCompactAlgorithm(csr, algorithmId, params = {}) {
         summaryParams: {
           source,
           target,
-          path: pathVertices.length <= 30 ? pathVertices.join(' → ') : `${source} → ... → ${target}`,
+          path: pathVertices.join(' → '),
           hops: level[target],
         },
         complexity: 'O(n + m)',
@@ -288,7 +301,7 @@ export function runCompactAlgorithm(csr, algorithmId, params = {}) {
       summaryKey: 'bfs.summary_traversal',
       summaryParams: {
         source,
-        order: order.length <= 30 ? order.join(' → ') : `${order.slice(0, 10).join(' → ')} ... (${order.length} đỉnh)`,
+        order: order.join(' → '),
         visitedCount: order.length,
         n,
       },
@@ -298,9 +311,15 @@ export function runCompactAlgorithm(csr, algorithmId, params = {}) {
   }
 
   if (algorithmId === 'dijkstra') {
+    const hasNeg = csr.hasNegativeEdge ?? Boolean(csr.edgeWeight?.some((w) => w < 0));
+    if (hasNeg) {
+      throw new Error('err.dijkstra_negative');
+    }
     const source = Number(params.source ?? 1);
+    assertVertex(source, n, 'source');
     const hasTarget = params.target !== undefined && params.target !== null && params.target !== '';
     const target = hasTarget ? Number(params.target) : null;
+    if (hasTarget) assertVertex(target, n, 'target');
 
     if (hasTarget && source === target) {
       return {
@@ -407,7 +426,7 @@ export function runCompactAlgorithm(csr, algorithmId, params = {}) {
         summaryParams: {
           source,
           target,
-          path: pathVertices.length <= 30 ? pathVertices.join(' → ') : `${source} → ... → ${target}`,
+          path: pathVertices.join(' → '),
           cost: costLabel,
         },
         complexity: 'O((n + m) log m) [lazy heap]',
@@ -444,6 +463,9 @@ export function runCompactAlgorithm(csr, algorithmId, params = {}) {
   }
 
   if (algorithmId === 'kruskal') {
+    if (csr.directed) {
+      throw new Error('err.mst_directed');
+    }
     const order = new Int32Array(csr.m);
     for (let i = 0; i < csr.m; i++) order[i] = i;
     order.sort((a, b) => {

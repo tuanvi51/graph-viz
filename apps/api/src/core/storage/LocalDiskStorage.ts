@@ -99,7 +99,13 @@ export class LocalDiskStorage implements StorageProvider {
         if (entry.isDirectory()) {
           await walk(full);
         } else if (entry.isFile()) {
-          const st = await stat(full);
+          let st;
+          try {
+            st = await stat(full);
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+            throw err;
+          }
           const relKey = path.relative(this.baseDir, full).replace(/\\/g, '/');
           results.push({
             storageKey: relKey,

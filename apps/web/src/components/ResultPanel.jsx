@@ -1,9 +1,11 @@
 import React from 'react';
 import { VI, formatMessage } from '../config/vi.js';
+import { formatMessageParams, formatVertexLabel } from '../utils/vertexLabels.js';
 import FloydMatrix from './FloydMatrix.jsx';
 
 export default function ResultPanel({
   status,
+  graph = null,
   result,
   simState,
   isSimulating,
@@ -14,13 +16,20 @@ export default function ResultPanel({
   onToggleReduceMotion,
   className = '',
 }) {
-  const narration = simState ? formatMessage(simState.textKey, simState.textParams) : '';
+  const displayLabels = graph?.displayLabels ?? null;
+  const narration = simState
+    ? formatMessage(simState.textKey, formatMessageParams(simState.textParams, displayLabels))
+    : '';
   const summaryText = result?.summaryKey
-    ? formatMessage(result.summaryKey, result.summaryParams)
+    ? formatMessage(result.summaryKey, formatMessageParams(result.summaryParams, displayLabels))
     : null;
-  const suggestionText = result?.suggestionKey
-    ? formatMessage(result.suggestionKey, result.summaryParams)
-    : null;
+  const suggestionText =
+    result?.suggestionKey && result.suggestionKey !== result.summaryKey
+      ? formatMessage(
+          result.suggestionKey,
+          formatMessageParams(result.summaryParams, displayLabels)
+        )
+      : null;
 
   const hasDist = simState?.dist && Object.keys(simState.dist).length > 0;
   const hasPrev = simState?.prev && Object.keys(simState.prev).length > 0;
@@ -29,13 +38,17 @@ export default function ResultPanel({
     result?.algorithmId === 'floyd_warshall' ||
     (simState != null && (simState.floydPivot != null || Boolean(simState.floydUpdates)));
   const floydN = result?.matrix?.n || simState?.n || 0;
+  const effectiveStatus = result?.status || status;
 
   return (
     <section className={`panel-card result-panel ${className}`}>
-      <div className="row-wrap" style={{ justifyContent: 'space-between' }}>
-        <h2 className="section-title" style={{ margin: 0 }}>
-          Kết quả &amp; Diễn giải mô phỏng
-        </h2>
+      <div className="result-header">
+        <div className="cp-heading">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+          </svg>
+          <h2 className="section-title">Kết quả &amp; Diễn giải mô phỏng</h2>
+        </div>
         <label className="inline-toggle" style={{ fontSize: '0.8rem' }}>
           <input
             type="checkbox"
@@ -46,42 +59,88 @@ export default function ResultPanel({
         </label>
       </div>
 
-      <div className={`result-summary status-${result?.status || status}`}>
-        {result?.algorithmId && VI.algorithms[result.algorithmId] && (
-          <div><strong>Thuật toán:</strong> {VI.algorithms[result.algorithmId]}</div>
-        )}
-        <div>
-          <strong>Trạng thái:</strong> {VI.statusLabels[result?.status || status] || status}
-          {result?.complexity ? ` • Độ phức tạp: ${result.complexity}` : ''}
-          {result?.edgeCountAfterDedup !== undefined
-            ? ` • Số cạnh sau chuẩn hóa: ${result.edgeCountAfterDedup}`
-            : ''}
+      <div className={`result-summary status-${effectiveStatus}`}>
+        <div className="result-chips-row">
+          <span className={`meta-chip status-chip-${effectiveStatus}`}>
+            {VI.statusLabels[effectiveStatus] || status}
+          </span>
+          {result?.algorithmId && VI.algorithms[result.algorithmId] && (
+            <span className="meta-chip">
+              Thuật toán: <strong>{VI.algorithms[result.algorithmId]}</strong>
+            </span>
+          )}
+          {result?.complexity && (
+            <span className="meta-chip">
+              Độ phức tạp: <strong>{result.complexity}</strong>
+            </span>
+          )}
+          {result?.edgeCountAfterDedup !== undefined && (
+            <span className="meta-chip">
+              Cạnh chuẩn hóa: <strong>{result.edgeCountAfterDedup}</strong>
+            </span>
+          )}
+          {result?.totalWeightLabel !== undefined && (
+            <span className="meta-chip">
+              Tổng chi phí: <strong>{result.totalWeightLabel}</strong>
+            </span>
+          )}
         </div>
-        {summaryText && <div style={{ marginTop: 6 }}>{summaryText}</div>}
+
+        {summaryText && <div style={{ fontSize: '0.9rem', color: '#1e293b' }}>{summaryText}</div>}
+
         {suggestionText && (
-          <div className="muted-note" style={{ marginTop: 4 }}>
+          <div className="muted-note">
             Gợi ý: {suggestionText}
           </div>
         )}
+
         {result?.pathVertices && result.pathVertices.length > 0 && (
-          <div style={{ marginTop: 6, fontSize: '0.86rem' }}>
-            <strong>Đường đi:</strong> {result.pathVertices.join(' → ')}
-            {result.totalWeightLabel !== undefined ? ` • Chi phí: ${result.totalWeightLabel}` : ''}
+          <div className="path-strip">
+            <strong style={{ marginRight: 4 }}>Đường đi:</strong>
+            {result.pathVertices.map((v, idx) => (
+              <React.Fragment key={`${v}-${idx}`}>
+                {idx > 0 && <span style={{ color: '#64748b', fontWeight: 700 }}>→</span>}
+                <span className="vertex-chip is-green">{formatVertexLabel(v, displayLabels)}</span>
+              </React.Fragment>
+            ))}
           </div>
         )}
+
         {result?.treeEdgeIds && (
-          <div style={{ marginTop: 6, fontSize: '0.86rem' }}>
-            <strong>Cây/Rừng khung:</strong> {result.treeEdgeIds.length} cạnh ({result.treeCount} cây) • Tổng trọng số: {result.totalWeightLabel}
+          <div className="path-strip">
+            <strong>Cây / Rừng khung:</strong>
+            <span>
+              <strong>{result.treeEdgeIds.length}</strong> cạnh ({result.treeCount} cây) • Tổng trọng số:{' '}
+              <strong>{result.totalWeightLabel}</strong>
+            </span>
           </div>
         )}
+
         {floydPairInfo && (
-          <div style={{ marginTop: 6, fontSize: '0.86rem' }}>
-            <strong>Đường đi ngắn nhất {floydPairInfo.u} → {floydPairInfo.v}:</strong>{' '}
-            {floydPairInfo.ok
-              ? `${floydPairInfo.pathVertices.join(' → ')} (chi phí = ${floydPairInfo.costLabel})`
-              : floydPairInfo.status === 'NEGATIVE_CYCLE'
-                ? 'Không có chi phí hữu hạn (bị ảnh hưởng bởi chu trình âm).'
-                : 'Không có đường đi.'}
+          <div className="path-strip">
+            <strong>
+              Cặp {formatVertexLabel(floydPairInfo.u, displayLabels)} →{' '}
+              {formatVertexLabel(floydPairInfo.v, displayLabels)}:
+            </strong>{' '}
+            {floydPairInfo.ok ? (
+              <>
+                {floydPairInfo.pathVertices.map((v, idx) => (
+                  <React.Fragment key={`${v}-${idx}`}>
+                    {idx > 0 && <span style={{ color: '#64748b', fontWeight: 700 }}>→</span>}
+                    <span className="vertex-chip is-green">{formatVertexLabel(v, displayLabels)}</span>
+                  </React.Fragment>
+                ))}
+                <span className="meta-chip" style={{ marginLeft: 4 }}>
+                  Chi phí = <strong>{floydPairInfo.costLabel}</strong>
+                </span>
+              </>
+            ) : floydPairInfo.status === 'NEGATIVE_CYCLE' ? (
+              <span style={{ color: '#b91c1c' }}>Không có chi phí hữu hạn (bị ảnh hưởng bởi chu trình âm).</span>
+            ) : floydPairInfo.status === 'INVALID' ? (
+              <span style={{ color: '#b91c1c' }}>Đỉnh u hoặc v không hợp lệ.</span>
+            ) : (
+              <span>Không có đường đi.</span>
+            )}
           </div>
         )}
       </div>
@@ -94,7 +153,13 @@ export default function ResultPanel({
 
       {simState && (
         <div className="step-narration" aria-live="polite" aria-atomic="true">
-          <strong>Diễn giải bước hiện tại:</strong> {narration}
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true">
+            <circle cx="12" cy="12" r="10" />
+            <polyline points="12 6 12 12 16 14" />
+          </svg>
+          <div>
+            <strong>Bước hiện tại:</strong> {narration}
+          </div>
         </div>
       )}
 
@@ -107,63 +172,98 @@ export default function ResultPanel({
           simState.totalCostLabel != null ||
           simState.round != null) && (
         <div className="state-table-wrap">
-          {simState.round != null && (
-            <div style={{ marginBottom: 6, fontSize: '0.85rem' }}>
-              <strong>Lượt hiện tại:</strong> {simState.round}
+          {(simState.round != null ||
+            simState.totalCostLabel != null ||
+            simState.queue ||
+            simState.stack) && (
+            <div className="sim-structures-bar">
+              {simState.round != null && (
+                <div className="sim-struct-box">
+                  <strong>Lượt hiện tại:</strong>
+                  <span className="vertex-chip">{simState.round}</span>
+                </div>
+              )}
+              {simState.totalCostLabel != null && (
+                <div className="sim-struct-box">
+                  <strong>Tổng trọng số đang chọn:</strong>
+                  <span className="vertex-chip">{simState.totalCostLabel}</span>
+                </div>
+              )}
+              {simState.queue && (
+                <div className="sim-struct-box">
+                  <strong>Hàng đợi (Queue):</strong>
+                  {simState.queue.length === 0 ? (
+                    <span className="muted-note">Trống</span>
+                  ) : (
+                    simState.queue.map((v, idx) => (
+                      <span key={`${v}-${idx}`} className="vertex-chip">
+                        {formatVertexLabel(v, displayLabels)}
+                      </span>
+                    ))
+                  )}
+                </div>
+              )}
+              {simState.stack && (
+                <div className="sim-struct-box">
+                  <strong>Ngăn xếp (Stack):</strong>
+                  {simState.stack.length === 0 ? (
+                    <span className="muted-note">Trống</span>
+                  ) : (
+                    simState.stack.map((v, idx) => (
+                      <React.Fragment key={`${v}-${idx}`}>
+                        {idx > 0 && <span style={{ color: '#94a3b8' }}>→</span>}
+                        <span className="vertex-chip">{formatVertexLabel(v, displayLabels)}</span>
+                      </React.Fragment>
+                    ))
+                  )}
+                </div>
+              )}
             </div>
           )}
-          {simState.totalCostLabel != null && (
-            <div style={{ marginBottom: 6, fontSize: '0.85rem' }}>
-              <strong>Tổng trọng số đang chọn:</strong> {simState.totalCostLabel}
-            </div>
-          )}
-          {simState.queue && (
-            <div style={{ marginBottom: 6, fontSize: '0.85rem' }}>
-              <strong>Hàng đợi (Queue):</strong> [{simState.queue.join(', ')}]
-            </div>
-          )}
-          {simState.stack && (
-            <div style={{ marginBottom: 6, fontSize: '0.85rem' }}>
-              <strong>Ngăn xếp (Stack):</strong> [{simState.stack.join(' → ')}]
-            </div>
-          )}
+
           {(hasDist || hasPrev || hasDsu) && (
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Đỉnh</th>
-                  {Object.keys(simState.dist || simState.prev || simState.dsu).map((v) => (
-                    <th key={v}>{v}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {hasDist && (
+            <div className="table-card">
+              <table className="data-table">
+                <thead>
                   <tr>
-                    <th>dist</th>
-                    {Object.keys(simState.dist).map((v) => (
-                      <td key={v}>{simState.dist[v]}</td>
+                    <th>Đỉnh</th>
+                    {Object.keys(simState.dist || simState.prev || simState.dsu).map((v) => (
+                      <th key={v}>{formatVertexLabel(v, displayLabels)}</th>
                     ))}
                   </tr>
-                )}
-                {hasPrev && (
-                  <tr>
-                    <th>prev</th>
-                    {Object.keys(simState.dist || simState.prev).map((v) => (
-                      <td key={v}>{simState.prev?.[v] ?? '-'}</td>
-                    ))}
-                  </tr>
-                )}
-                {hasDsu && (
-                  <tr>
-                    <th>nhóm DSU</th>
-                    {Object.keys(simState.dsu).map((v) => (
-                      <td key={v}>{simState.dsu[v]}</td>
-                    ))}
-                  </tr>
-                )}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {hasDist && (
+                    <tr>
+                      <th>dist</th>
+                      {Object.keys(simState.dist).map((v) => (
+                        <td key={v}>{simState.dist[v]}</td>
+                      ))}
+                    </tr>
+                  )}
+                  {hasPrev && (
+                    <tr>
+                      <th>prev</th>
+                      {Object.keys(simState.dist || simState.prev).map((v) => (
+                        <td key={v}>
+                          {simState.prev?.[v] != null
+                            ? formatVertexLabel(simState.prev[v], displayLabels)
+                            : '–'}
+                        </td>
+                      ))}
+                    </tr>
+                  )}
+                  {hasDsu && (
+                    <tr>
+                      <th>nhóm DSU</th>
+                      {Object.keys(simState.dsu).map((v) => (
+                        <td key={v}>{formatVertexLabel(simState.dsu[v], displayLabels)}</td>
+                      ))}
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
       )}
@@ -171,6 +271,7 @@ export default function ResultPanel({
       {isFloyd && floydN > 0 && (
         <FloydMatrix
           n={floydN}
+          displayLabels={displayLabels}
           result={result}
           simState={simState}
           isSimulating={isSimulating}

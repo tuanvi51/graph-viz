@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import request from 'supertest';
 import { Queue, QueueEvents } from 'bullmq';
 import { Redis } from 'ioredis';
@@ -59,7 +60,7 @@ describe.skipIf(!process.env.TEST_REDIS_URL)('Standalone worker persistence fail
     queue = new BullMqJobQueue({ prisma: ctx.prisma, logger, redisUrl, maxWorkers: 1, maxQueueDepth: 10 });
     inspector = new Queue('graph-jobs', { connection: { url: redisUrl, maxRetriesPerRequest: null } });
     app = createApp({ env, prisma: ctx.prisma, storage: ctx.storage, logger, queue });
-    const workerFile = path.resolve(process.cwd(), '../worker/src/worker.ts');
+    const workerFile = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../worker/src/worker.ts');
     worker = spawn(process.execPath, ['--import', 'tsx', workerFile], {
       cwd: path.dirname(workerFile), env: rawEnv, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -235,5 +236,109 @@ describe.skipIf(!process.env.TEST_REDIS_URL)('Standalone worker persistence fail
     const cancelled = await ctx.prisma.computationJob.findMany({ where: { id: { in: users.map(user => user.id) } } });
     expect(cancelled.map(job => job.status)).toEqual(['CANCELLED', 'CANCELLED']);
     expect(cancelled.every(job => job.outputStorageKey === null)).toBe(true);
+  });
+
+  it('backfills startedAt and delivers immediate SSE terminal event to coalesced waiter while slow jobs block the queue', async () => {
+    await until(() => inspector.getJobCounts('active', 'waiting'), counts => counts.active === 0 && counts.waiting === 0);
+    await ctx.prisma.computationCache.updateMany({ data: { expiresAt: new Date(0) } });
+
+    const slowEdges: string[] = [];
+    for (const offset of [0, 10]) {
+      for (let u = 1; u <= 10; u++) for (let v = u + 1; v <= 10; v++) slowEdges.push(`${u + offset} ${v + offset}`);
+    }
+    slowEdges.push('10 11');
+    const slowRaw = `20 ${slowEdges.length}\n${slowEdges.join('\n')}`;
+
+    const createUserAndGraph = async (email: string, rawInput: string) => {
+      const reg = await request(app).post('/api/v1/auth/register').send({
+        email, password: 'password123', name: email,
+      });
+      expect(reg.status).toBe(201);
+      const auth = `Bearer ${reg.body.data.accessToken}`;
+      const saved = await request(app).post('/api/v1/graphs').set('Authorization', auth).send({
+        title: email, rawInput, directed: false, weighted: false,
+      });
+      expect(saved.status).toBe(201);
+      return { auth, graphId: saved.body.data.graph.id as string };
+    };
+
+    const leaderUser = await createUserAndGraph('term-leader@example.com', '4 3\n1 2\n2 3\n3 4');
+    const slowUser1 = await createUserAndGraph('term-slow1@example.com', slowRaw);
+    const slowUser2 = await createUserAndGraph('term-slow2@example.com', slowRaw);
+    const waiterUser = await createUserAndGraph('term-waiter@example.com', '4 3\n1 2\n2 3\n3 4');
+
+    await inspector.pause();
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise(resolve => server.once('listening', resolve));
+    const address = server.address() as { port: number };
+    let sseRes: Response | undefined;
+    let slow1Id = '';
+    let slow2Id = '';
+
+    try {
+      const submit = (user: { auth: string; graphId: string }, algorithmId: string, params: object, cacheScope: 'SHARED' | 'PRIVATE') =>
+        request(app).post('/api/v1/jobs').set('Authorization', user.auth).send({
+          graphId: user.graphId, algorithmId, params, cacheScope,
+        });
+
+      const leaderRes = await submit(leaderUser, 'bfs', { source: 1, target: 4 }, 'SHARED');
+      const slow1Res = await submit(slowUser1, 'hamilton', { source: 1 }, 'PRIVATE');
+      const slow2Res = await submit(slowUser2, 'hamilton', { source: 1 }, 'PRIVATE');
+      const waiterRes = await submit(waiterUser, 'bfs', { source: 1, target: 4 }, 'SHARED');
+
+      expect(leaderRes.status).toBe(202);
+      expect(slow1Res.status).toBe(202);
+      expect(slow2Res.status).toBe(202);
+      expect(waiterRes.status).toBe(202);
+
+      slow1Id = slow1Res.body.data.job.id as string;
+      slow2Id = slow2Res.body.data.job.id as string;
+      const waiterId = waiterRes.body.data.job.id as string;
+
+      sseRes = await fetch(`http://127.0.0.1:${address.port}/api/v1/jobs/${waiterId}/events`, {
+        headers: { Authorization: waiterUser.auth },
+      });
+      expect(sseRes.status).toBe(200);
+      const reader = sseRes.body!.getReader();
+      const decoder = new TextDecoder();
+      let sseBuffer = '';
+
+      // Read initial PENDING frame before resuming workers
+      while (!sseBuffer.includes('"status":"PENDING"')) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        sseBuffer += decoder.decode(chunk.value, { stream: true });
+      }
+      expect(sseBuffer).toContain('"status":"PENDING"');
+
+      await inspector.resume();
+
+      const terminalText = await Promise.race([
+        (async () => {
+          while (!sseBuffer.includes('"status":"COMPLETED"')) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            sseBuffer += decoder.decode(chunk.value, { stream: true });
+          }
+          return sseBuffer;
+        })(),
+        new Promise<string>((_, reject) =>
+          setTimeout(() => reject(new Error(`SSE terminal timeout. Buffer: ${sseBuffer}`)), 2500)
+        ),
+      ]);
+
+      expect(terminalText).toContain('"status":"COMPLETED"');
+      expect(await inspector.getJob(waiterId)).toBeTruthy();
+      const waiterRow = await ctx.prisma.computationJob.findUniqueOrThrow({ where: { id: waiterId } });
+      expect(waiterRow.status).toBe('COMPLETED');
+      expect(waiterRow.startedAt).not.toBeNull();
+    } finally {
+      if (slow1Id) await request(app).post(`/api/v1/jobs/${slow1Id}/cancel`).set('Authorization', slowUser1.auth).catch(() => {});
+      if (slow2Id) await request(app).post(`/api/v1/jobs/${slow2Id}/cancel`).set('Authorization', slowUser2.auth).catch(() => {});
+      await sseRes?.body?.cancel().catch(() => {});
+      server.closeAllConnections();
+      server.close();
+      await until(() => inspector.getJobCounts('active', 'waiting'), counts => counts.active === 0 && counts.waiting === 0);
+    }
   });
 });

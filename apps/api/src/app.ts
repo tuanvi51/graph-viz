@@ -76,7 +76,6 @@ export function createApp(deps: AppDependencies): Express {
 
   // Core Auth
   const tokenService = new TokenService(env);
-  const authenticate = createAuthenticateMiddleware(tokenService);
   const authRepo = new AuthRepository(prisma);
   const defaultMaxStorageBytes =
     deps.defaultMaxStorageBytes ?? BigInt(env.DEFAULT_USER_STORAGE_MB * 1024 * 1024);
@@ -87,6 +86,9 @@ export function createApp(deps: AppDependencies): Express {
       defaultMaxStorageBytes,
       env.MAX_CONCURRENT_JOBS_PER_USER
     )
+  );
+  const authenticate = createAuthenticateMiddleware(tokenService, (userId) =>
+    authService.assertActiveUser(userId)
   );
   const authController = new AuthController(authService, env);
 

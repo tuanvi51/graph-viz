@@ -26,6 +26,7 @@ export function createAuthRouter(deps: {
   router.post('/logout', deps.controller.logout);
   router.post(
     '/change-password',
+    deps.authLimiter,
     deps.authenticate,
     validate({ body: changePasswordSchema }),
     deps.controller.changePassword

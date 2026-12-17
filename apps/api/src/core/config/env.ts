@@ -23,12 +23,31 @@ const booleanFromEnv = z
     return normalized === 'true' || normalized === '1' || normalized === 'yes';
   });
 
+const trustProxyFromEnv = z
+  .union([z.boolean(), z.number(), z.string()])
+  .transform((val): boolean | number | string => {
+    if (typeof val === 'boolean') return val ? 1 : false;
+    if (typeof val === 'number') return val === 0 ? false : val;
+    const trimmed = val.trim();
+    const lower = trimmed.toLowerCase();
+    if (lower === '' || lower === 'false' || lower === '0' || lower === 'no') {
+      return false;
+    }
+    if (lower === 'true' || lower === 'yes') {
+      return 1;
+    }
+    if (/^\d+$/.test(trimmed)) {
+      return Number(trimmed);
+    }
+    return trimmed;
+  });
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   CORS_ORIGIN: z.string().min(1).default('http://localhost:5173'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
-  TRUST_PROXY: booleanFromEnv.default(false),
+  TRUST_PROXY: trustProxyFromEnv.default(false),
   DATABASE_URL: z.string().min(1, 'DATABASE_URL là bắt buộc'),
   JWT_ACCESS_SECRET: z
     .string()
@@ -53,6 +72,7 @@ const envSchema = z.object({
   S3_ENDPOINT: z.string().optional(),
   S3_ACCESS_KEY_ID: z.string().optional(),
   S3_SECRET_ACCESS_KEY: z.string().optional(),
+  S3_KEY_PREFIX: z.string().optional(),
 });
 
 export type AppEnv = z.infer<typeof envSchema>;

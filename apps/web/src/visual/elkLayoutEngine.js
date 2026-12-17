@@ -26,6 +26,6 @@ export async function computeGraphLayout(graph, options = {}) {
       };
     }
   }
-  if(Object.values(positions).some(p=>!Number.isFinite(p.x+p.y))) throw new Error('Bá»‘ cá»¥c khÃ´ng há»£p lá»‡.');
+  if(Object.values(positions).some(p=>!Number.isFinite(p.x+p.y))) throw new Error('Bố cục không hợp lệ.');
   return {positions,edgeRoutes};
 }

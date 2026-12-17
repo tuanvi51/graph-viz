@@ -159,4 +159,60 @@ describe('Shortest path algorithms (Dijkstra, Bellman-Ford, Floyd-Warshall, BFS)
     expect(() => JSON.stringify(events)).not.toThrow();
     expect(() => JSON.stringify(result)).not.toThrow();
   });
+
+  it('returns INVALID from reconstructFloydPath for non-integer, NaN, and string vertex inputs without throwing', () => {
+    const g = parseGraphInput('3 2\n1 2 1\n2 3 2', { directed: true, weighted: true }).graph;
+    const fw = runSync(floydWarshallAlgorithm, g).result;
+
+    expect(reconstructFloydPath(fw, 1.5, 2)).toMatchObject({ ok: false, status: 'INVALID' });
+    expect(reconstructFloydPath(fw, NaN, 2)).toMatchObject({ ok: false, status: 'INVALID' });
+    expect(reconstructFloydPath(fw, '1', 1)).toMatchObject({ ok: false, status: 'INVALID' });
+    expect(reconstructFloydPath(fw, 1, '3')).toMatchObject({ ok: false, status: 'INVALID' });
+  });
+
+  it('completes Floyd-Warshall cleanly on n=120 negative-cycle graph while keeping finite negative-weight DAG paths exact', () => {
+    const negLines = ['120 238'];
+    for (let i = 1; i <= 119; i++) {
+      negLines.push(`${i} ${i + 1} -100000`);
+      negLines.push(`${i + 1} ${i} -100000`);
+    }
+    const gNeg = parseGraphInput(negLines.join('\n'), { directed: true, weighted: true }).graph;
+    const t0 = performance.now();
+    const itNeg = floydWarshallAlgorithm.run(gNeg, {}, { recordSteps: false });
+    let fwNeg;
+    while (true) {
+      const s = itNeg.next();
+      if (s.done) {
+        fwNeg = s.value;
+        break;
+      }
+    }
+    const elapsedMs = performance.now() - t0;
+    expect(fwNeg.status).toBe('NEGATIVE_CYCLE');
+    expect(fwNeg.affectedVertices.length).toBe(120);
+    expect(elapsedMs).toBeLessThan(200);
+
+    const dagLines = ['5 4'];
+    for (let i = 1; i <= 4; i++) {
+      dagLines.push(`${i} ${i + 1} -1000000`);
+    }
+    const gDag = parseGraphInput(dagLines.join('\n'), { directed: true, weighted: true }).graph;
+    const itDag = floydWarshallAlgorithm.run(gDag, {}, { recordSteps: false });
+    let fwDag;
+    while (true) {
+      const s = itDag.next();
+      if (s.done) {
+        fwDag = s.value;
+        break;
+      }
+    }
+    expect(fwDag.status).toBe('FOUND');
+    expect(fwDag.matrix.distUnits[1][5]).toBe(-4_000_000_000);
+    expect(reconstructFloydPath(fwDag, 1, 5)).toMatchObject({
+      ok: true,
+      status: 'FOUND',
+      pathVertices: [1, 2, 3, 4, 5],
+      costLabel: '-4000000',
+    });
+  });
 });

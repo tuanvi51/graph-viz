@@ -21,7 +21,15 @@ function mapLabeledEdgesToCanonical(rawLabeledEdges, explicitVertices, { directe
     labelSet.add(e.vLabel);
   }
 
-  const labels = Array.from(labelSet).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const rawLabels = Array.from(labelSet);
+  const allNonNegInts =
+    rawLabels.length > 0 &&
+    rawLabels.every((lbl) => /^(0|[1-9]\d*)$/.test(lbl) && Number.isSafeInteger(Number(lbl)));
+  const labels = rawLabels.sort(
+    allNonNegInts
+      ? (a, b) => Number(a) - Number(b)
+      : (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+  );
   const n = labels.length;
   if (n < 1 || n > maxVertices) {
     return {
@@ -88,6 +96,21 @@ function mapLabeledEdgesToCanonical(rawLabeledEdges, explicitVertices, { directe
   };
 }
 
+function normalizeJsonVertexLabel(value) {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  return null;
+}
+
+function stripLeadingBom(text) {
+  return text.startsWith('\uFEFF') ? text.slice(1) : text;
+}
+
 /**
  * Parse luồng dòng (AsyncIterable hoặc chuỗi) cho TXT_EDGE_LIST / CSV / JSON.
  * Chặn dòng vượt quá MAX_LINE_LENGTH và kiểm tra ngân sách ArrayBuffer trước khi cấp phát.
@@ -104,6 +127,12 @@ export async function parseGraphStream(lineIterable, options = {}) {
     maxArrayBufferBytes = SERVER_LIMITS.MAX_ARRAYBUFFER_BYTES,
   } = options;
 
+  const isStringInput = typeof lineIterable === 'string';
+  const effJsonChunks = isStringInput && inputFormat === 'JSON' ? true : Boolean(options.jsonChunks);
+  const iterable = isStringInput
+    ? (inputFormat === 'JSON' ? [lineIterable] : lineIterable.split(/\r?\n/))
+    : lineIterable;
+
   if (inputFormat === 'JSON') {
     let effDirected = Boolean(directed);
     let effWeighted = Boolean(weighted);
@@ -111,7 +140,6 @@ export async function parseGraphStream(lineIterable, options = {}) {
     const explicitVertices = new Set();
     let hasEdges = false;
     let lineNo = 1;
-    let lineLength = 0;
     let bytes = 0;
     const encoder = new TextEncoder();
     const parser = new JSONParser({
@@ -135,26 +163,38 @@ export async function parseGraphStream(lineIterable, options = {}) {
       }
       if (!Array.isArray(parent)) return;
       if (stack[1].key === 'vertices') {
-        explicitVertices.add(String(value).trim());
+        const label = normalizeJsonVertexLabel(value);
+        if (label === null) throw new Error('Nhãn đỉnh trong JSON không hợp lệ');
+        explicitVertices.add(label);
         if (explicitVertices.size > maxVertices) throw new Error('Quá nhiều đỉnh');
       } else {
         if (rawLabeledEdges.length >= maxEdges) throw new Error('Quá nhiều cạnh');
+        if (!Array.isArray(value) && (!value || typeof value !== 'object')) {
+          throw new Error('Cạnh JSON không hợp lệ');
+        }
         const [u, v, weight] = Array.isArray(value) ? value :
-          [value?.u ?? value?.source ?? value?.from, value?.v ?? value?.target ?? value?.to, value?.w ?? value?.weight];
-        if (u == null || v == null) throw new Error('Cạnh thiếu đỉnh u hoặc v');
-        rawLabeledEdges.push({ uLabel: String(u).trim(), vLabel: String(v).trim(), weightUnits: weight });
+          [value.u ?? value.source ?? value.from, value.v ?? value.target ?? value.to, value.w ?? value.weight];
+        const uLabel = normalizeJsonVertexLabel(u);
+        const vLabel = normalizeJsonVertexLabel(v);
+        if (uLabel === null || vLabel === null) throw new Error('Nhãn đỉnh cạnh trong JSON không hợp lệ');
+        rawLabeledEdges.push({ uLabel, vLabel, weightUnits: weight });
       }
       // Only normalized entries are needed after this member has been consumed.
       parent.length = 0;
     };
     try {
-      for await (const part of lineIterable) {
-        const chunk = options.jsonChunks ? part : part + '\n';
+      let stripBom = true;
+      for await (const part of iterable) {
+        let rawPart = part;
+        if (stripBom && rawPart.length > 0) {
+          stripBom = false;
+          rawPart = stripLeadingBom(rawPart);
+        }
+        const chunk = effJsonChunks ? rawPart : rawPart + '\n';
         bytes += encoder.encode(chunk).length;
         if (bytes > SERVER_LIMITS.MAX_UPLOAD_BYTES) throw new Error('File JSON vượt giới hạn dung lượng');
         for (const ch of chunk) {
-          if (ch === '\n') { lineNo++; lineLength = 0; }
-          else if (++lineLength > maxLineLength) throw new Error('Dòng JSON vượt giới hạn độ dài');
+          if (ch === '\n') lineNo++;
         }
         parser.write(chunk);
       }
@@ -162,7 +202,11 @@ export async function parseGraphStream(lineIterable, options = {}) {
       if (!hasEdges) throw new Error('JSON phải là object có mảng "edges"');
       // The weighted flag may follow the edge list.
       for (const edge of rawLabeledEdges) {
-        const weight = mapWeightedToken(effWeighted, String(edge.weightUnits ?? ''));
+        const rawW = edge.weightUnits;
+        if (rawW !== undefined && !((typeof rawW === 'number' && Number.isFinite(rawW)) || typeof rawW === 'string')) {
+          throw new Error('Trọng số cạnh trong JSON không hợp lệ');
+        }
+        const weight = mapWeightedToken(effWeighted, rawW === undefined ? '' : String(rawW));
         if (!weight.ok) throw new Error(weight.reason);
         if (edge.uLabel === edge.vLabel && weight.weightUnits < 0) throw new Error('Không hỗ trợ cạnh khuyên âm.');
         edge.weightUnits = weight.weightUnits;
@@ -194,20 +238,21 @@ export async function parseGraphStream(lineIterable, options = {}) {
   if (inputFormat === 'CSV') {
     let lineNo = 0;
     const rawLabeledEdges = [];
-    for await (const rawLine of lineIterable) {
+    for await (const rawLine of iterable) {
       lineNo += 1;
-      if (rawLine.length > maxLineLength) {
+      const line = lineNo === 1 ? stripLeadingBom(rawLine) : rawLine;
+      if (line.length > maxLineLength) {
         return {
           ok: false,
           error: {
             line: lineNo,
-            reason: `Dòng ${lineNo} dài ${rawLine.length} ký tự, vượt giới hạn ${maxLineLength} ký tự.`,
+            reason: `Dòng ${lineNo} dài ${line.length} ký tự, vượt giới hạn ${maxLineLength} ký tự.`,
             suggestion: 'Kiểm tra file có thiếu ký tự xuống dòng hoặc chứa dữ liệu lỗi.',
           },
         };
       }
 
-      const trimmed = rawLine.trim();
+      const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith('#')) continue;
 
       const cols = trimmed.split(',').map((c) => c.trim());
@@ -222,7 +267,7 @@ export async function parseGraphStream(lineIterable, options = {}) {
       }
 
       const expectedCols = weighted ? 3 : 2;
-      if (cols.length < expectedCols || cols.length > 3) {
+      if (cols.length !== expectedCols) {
         return {
           ok: false,
           error: {
@@ -302,20 +347,21 @@ export async function parseGraphStream(lineIterable, options = {}) {
   let edgesRead = 0;
   const rawEdges = [];
 
-  for await (const rawLine of lineIterable) {
+  for await (const rawLine of iterable) {
     lineNo += 1;
-    if (rawLine.length > maxLineLength) {
+    const line = lineNo === 1 ? stripLeadingBom(rawLine) : rawLine;
+    if (line.length > maxLineLength) {
       return {
         ok: false,
         error: {
           line: lineNo,
-          reason: `Dòng ${lineNo} dài ${rawLine.length} ký tự, vượt giới hạn ${maxLineLength} ký tự.`,
+          reason: `Dòng ${lineNo} dài ${line.length} ký tự, vượt giới hạn ${maxLineLength} ký tự.`,
           suggestion: 'Đảm bảo mỗi dòng chỉ chứa một cặp đỉnh/cạnh và có ký tự xuống dòng.',
         },
       };
     }
 
-    const trimmed = rawLine.trim();
+    const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
 
     const tokens = trimmed.split(/\s+/);
@@ -544,6 +590,8 @@ export function getArtifactFormatMeta(format = 'json') {
 export function* streamFormattedArtifactChunks(artifact, format = 'json', labelMap = null) {
   const labeled = applyLabelMapToArtifact(artifact, labelMap);
   const r = labeled.result || {};
+  const omitCycle = r.status === 'UNREACHABLE';
+  const csvCell = (val) => `"${String(val).replaceAll('"', '""')}"`;
 
   if (format === 'json') {
     yield JSON.stringify(labeled, null, 2);
@@ -552,16 +600,16 @@ export function* streamFormattedArtifactChunks(artifact, format = 'json', labelM
 
   if (format === 'csv') {
     yield 'type,u,v,weight';
-    const edgeList = r.pathEdgeIds || r.treeEdgeIds || r.cycleEdgeIds;
+    const edgeList = r.pathEdgeIds || r.treeEdgeIds || (omitCycle ? null : r.cycleEdgeIds);
     if (Array.isArray(edgeList) && edgeList.length > 0) {
       for (const eid of edgeList) {
         const { u, v, weightLabel } = parseStableEdgeToken(eid);
-        yield `\nedge,"${mapVertex(u, labelMap)}","${mapVertex(v, labelMap)}",${weightLabel}`;
+        yield `\nedge,${csvCell(mapVertex(u, labelMap))},${csvCell(mapVertex(v, labelMap))},${weightLabel}`;
       }
     } else if (Array.isArray(r.order || r.visitedVertices)) {
       const verts = r.order || r.visitedVertices;
       for (let i = 0; i < verts.length; i++) {
-        yield `\nvisit,${i + 1},"${mapVertex(verts[i], labelMap)}",`;
+        yield `\nvisit,${i + 1},${csvCell(mapVertex(verts[i], labelMap))},`;
       }
     } else {
       yield `\nsummary,,,${r.status || ''}`;
@@ -578,12 +626,12 @@ export function* streamFormattedArtifactChunks(artifact, format = 'json', labelM
   if (r.totalWeightLabel !== undefined) yield `\n# TotalWeight: ${r.totalWeightLabel}`;
   if (r.hops !== undefined) yield `\n# Hops: ${r.hops}`;
 
-  const path = r.pathVerticesLabeled || r.pathVertices || r.cycleVerticesLabeled || r.cycleVertices;
+  const path = r.pathVerticesLabeled || r.pathVertices || (omitCycle ? null : (r.cycleVerticesLabeled || r.cycleVertices));
   if (Array.isArray(path) && path.length > 0) {
     yield `\nPATH: ${path.join(' -> ')}`;
   }
 
-  const edgeList = r.pathEdgeIds || r.treeEdgeIds || r.cycleEdgeIds;
+  const edgeList = r.pathEdgeIds || r.treeEdgeIds || (omitCycle ? null : r.cycleEdgeIds);
   if (Array.isArray(edgeList) && edgeList.length > 0) {
     yield `\nEDGES (${edgeList.length}):`;
     for (const eid of edgeList) {
@@ -625,10 +673,12 @@ export function extractPreviewSubgraph(
     return null;
   }
 
-  const edgeKeys = result.pathEdgeIds || result.treeEdgeIds || result.cycleEdgeIds || [];
+  const omitCycle = result.status === 'UNREACHABLE';
+  const edgeKeys =
+    result.pathEdgeIds || result.treeEdgeIds || (omitCycle ? null : result.cycleEdgeIds) || [];
   const rawVerts =
     result.pathVertices ||
-    result.cycleVertices ||
+    (omitCycle ? null : result.cycleVertices) ||
     result.treeVertices ||
     result.order ||
     result.visitedVertices ||
@@ -643,10 +693,10 @@ export function extractPreviewSubgraph(
   const parsedEdges = [];
   for (const ek of edgeKeys) {
     const parsed = parseStableEdgeToken(ek);
-    if (
-      (vertexSet.has(parsed.u) || vertexSet.size < maxVertices) &&
-      (vertexSet.has(parsed.v) || vertexSet.size < maxVertices)
-    ) {
+    const needed =
+      (vertexSet.has(parsed.u) ? 0 : 1) +
+      (parsed.v !== parsed.u && !vertexSet.has(parsed.v) ? 1 : 0);
+    if (vertexSet.size + needed <= maxVertices) {
       vertexSet.add(parsed.u);
       vertexSet.add(parsed.v);
       parsedEdges.push(parsed);

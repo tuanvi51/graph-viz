@@ -11,14 +11,16 @@ export const dfsAlgorithm = {
     if (!graph || graph.n < 1) {
       return { ok: false, reasonKey: 'err.empty_graph' };
     }
-    const mode = params.dfsMode || (params.target ? 'path' : 'cycle');
+    const hasSource = params.source !== undefined && params.source !== null && params.source !== '';
+    const hasTarget = params.target !== undefined && params.target !== null && params.target !== '';
+    const mode = params.dfsMode || (hasTarget ? 'path' : 'cycle');
     if (mode !== 'cycle') {
-      const source = Number(params.source ?? 1);
+      const source = hasSource ? Number(params.source) : 1;
       if (!Number.isInteger(source) || source < 1 || source > graph.n) {
         return { ok: false, reasonKey: 'err.invalid_vertex', reasonParams: { n: graph.n } };
       }
     }
-    if (mode === 'path' && params.target !== undefined && params.target !== null && params.target !== '') {
+    if (hasTarget) {
       const target = Number(params.target);
       if (!Number.isInteger(target) || target < 1 || target > graph.n) {
         return { ok: false, reasonKey: 'err.invalid_vertex', reasonParams: { n: graph.n } };
@@ -29,9 +31,10 @@ export const dfsAlgorithm = {
 
   *run(graph, params = {}, context = {}) {
     const n = graph.n;
-    const mode = params.dfsMode || (params.target !== undefined && params.target !== null && params.target !== '' ? 'path' : 'cycle');
-    const source = Number(params.source ?? 1);
+    const hasSource = params.source !== undefined && params.source !== null && params.source !== '';
     const hasTarget = params.target !== undefined && params.target !== null && params.target !== '';
+    const mode = params.dfsMode || (hasTarget ? 'path' : 'cycle');
+    const source = hasSource ? Number(params.source) : 1;
     const target = hasTarget ? Number(params.target) : null;
 
     if (mode === 'path' && hasTarget && source === target) {

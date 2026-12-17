@@ -75,7 +75,7 @@ export class GraphsService {
       await this.storage.putText(labelMapStorageKey, JSON.stringify(params.labelMap));
     }
 
-    const candidateStorageKey = existingBlob
+    let candidateStorageKey = existingBlob
       ? existingBlob.storageKey
       : `blobs/${params.graphHash.slice(0, 2)}/${randomUUID()}.txt`;
 
@@ -88,35 +88,48 @@ export class GraphsService {
       wroteBlobFile = true;
     }
 
-    try {
-      const { userGraph, blobStorageKeyUsed } =
-        await this.repo.ensureBlobAndCreateUserGraphWithQuota({
-          blob: {
-            graphHash: params.graphHash,
-            directed: params.canonical.directed,
-            weighted: params.canonical.weighted,
-            hasNegativeEdge: params.canonical.hasNegativeEdge,
-            vertexCount: params.canonical.n,
-            edgeCount: params.canonical.edges.length,
-            sizeBytes,
-            storageKey: candidateStorageKey,
-          },
-          userGraph: {
-            userId: params.userId,
-            title: params.title,
-            originalFilename: params.originalFilename,
-            inputFormat: params.inputFormat,
-            labelMapStorageKey,
-            metadata: params.metadata,
-          },
-          defaultMaxStorageBytes: this.defaultMaxStorageBytes,
-        });
+    const createUserGraphTx = (requireExistingBlob: boolean) =>
+      this.repo.ensureBlobAndCreateUserGraphWithQuota({
+        blob: {
+          graphHash: params.graphHash,
+          directed: params.canonical.directed,
+          weighted: params.canonical.weighted,
+          hasNegativeEdge: params.canonical.hasNegativeEdge,
+          vertexCount: params.canonical.n,
+          edgeCount: params.canonical.edges.length,
+          sizeBytes,
+          storageKey: candidateStorageKey,
+        },
+        userGraph: {
+          userId: params.userId,
+          title: params.title,
+          originalFilename: params.originalFilename,
+          inputFormat: params.inputFormat,
+          labelMapStorageKey,
+          metadata: params.metadata,
+        },
+        defaultMaxStorageBytes: this.defaultMaxStorageBytes,
+        requireExistingBlob,
+      });
 
-      if (wroteBlobFile && blobStorageKeyUsed !== candidateStorageKey) {
+    try {
+      let result = await createUserGraphTx(Boolean(existingBlob));
+      if (!result) {
+        candidateStorageKey = `blobs/${params.graphHash.slice(0, 2)}/${randomUUID()}.txt`;
+        const putRes = await this.storage.putText(candidateStorageKey, params.canonicalText);
+        sizeBytes = BigInt(putRes.sizeBytes);
+        wroteBlobFile = true;
+        result = await createUserGraphTx(false);
+      }
+      if (!result) {
+        throw new AppError(500, ERROR_CODES.INTERNAL_ERROR, 'Không thể lưu trữ đồ thị');
+      }
+
+      if (wroteBlobFile && result.blobStorageKeyUsed !== candidateStorageKey) {
         await this.storage.delete(candidateStorageKey);
       }
 
-      return toSummaryDto(userGraph);
+      return toSummaryDto(result.userGraph);
     } catch (err) {
       if (wroteBlobFile) {
         await this.storage.delete(candidateStorageKey);
@@ -274,6 +287,22 @@ export class GraphsService {
       throw new AppError(403, ERROR_CODES.FORBIDDEN, 'Bạn không có quyền xóa đồ thị này');
     }
 
-    await this.repo.softDeleteUserGraph(graphId, userId);
+    const deleted = await this.repo.softDeleteUserGraph(graphId, userId);
+    if (!deleted) return;
+
+    if (deleted.labelMapStorageKey) {
+      const labelMapReferenced = await this.repo.isLabelMapReferenced(deleted.labelMapStorageKey);
+      if (!labelMapReferenced) {
+        await this.storage.delete(deleted.labelMapStorageKey);
+      }
+    }
+
+    const blobDeleted = await this.repo.deleteBlobIfUnreferenced(
+      deleted.graphBlobId,
+      deleted.graphHash
+    );
+    if (blobDeleted) {
+      await this.storage.delete(deleted.blobStorageKey);
+    }
   }
 }

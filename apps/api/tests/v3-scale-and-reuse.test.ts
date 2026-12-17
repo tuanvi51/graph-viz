@@ -173,6 +173,50 @@ describe('V3: Single-Source Cache, All-Pairs Cache, S3/BullMQ Adapters & Starter
     expect(job.summaryJson.totalWeightUnits).toBe(3000);
   });
 
+  it('skips Floyd->Bellman derivation on negative-cycle graphs so Bellman-Ford preserves cycle witness metadata', async () => {
+    const token = await register('neg-fw-bf@example.com', 'Neg FW BF');
+    const auth = `Bearer ${token}`;
+    const saved = await request(ctx.app)
+      .post('/api/v1/graphs')
+      .set('Authorization', auth)
+      .send({
+        title: 'Directed Neg Cycle',
+        directed: true,
+        weighted: true,
+        rawInput: '3 3\n1 2 1\n2 3 -3\n3 2 1',
+      });
+    expect(saved.status).toBe(201);
+    const graphId = saved.body.data.graph.id as string;
+
+    const fwRes = await request(ctx.app)
+      .post('/api/v1/jobs')
+      .set('Authorization', auth)
+      .send({ graphId, algorithmId: 'floyd_warshall', params: {} });
+    expect(fwRes.status).toBe(202);
+    const fwDone = await waitForTerminal(ctx.app, token, fwRes.body.data.job.id);
+    expect(fwDone.status).toBe('COMPLETED');
+    expect(fwDone.summaryJson.hasNegativeCycle).toBe(true);
+
+    const bfRes = await request(ctx.app)
+      .post('/api/v1/jobs')
+      .set('Authorization', auth)
+      .send({ graphId, algorithmId: 'bellman_ford', params: { source: 1, target: 3 } });
+    const bfDone =
+      bfRes.status === 200
+        ? bfRes.body.data.job
+        : await waitForTerminal(ctx.app, token, bfRes.body.data.job.id);
+    expect(bfDone.status).toBe('COMPLETED');
+    expect(bfDone.summaryJson.hasNegativeCycle).toBe(true);
+
+    const dl = await request(ctx.app)
+      .get(`/api/v1/jobs/${bfDone.id}/download?format=json`)
+      .set('Authorization', auth);
+    expect(dl.status).toBe(200);
+    const parsed = JSON.parse(dl.text) as { result: Record<string, unknown> };
+    expect(parsed.result.cycleVertices).toEqual([2, 3, 2]);
+    expect(parsed.result.affectedVertices).toEqual([2, 3]);
+  });
+
   it('validates S3StorageProvider and BullMqJobQueue adapters cleanly with injected mocks', async () => {
     // 1) S3StorageProvider
     const store = new Map<string, Buffer>();

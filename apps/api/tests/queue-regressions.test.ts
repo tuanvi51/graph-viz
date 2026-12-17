@@ -150,4 +150,82 @@ describe('BullMQ admission and persisted terminal events', () => {
       }
     }
   );
+
+  it('registers error listeners on queue/events/pub/sub and cancels gracefully when pub.publish throws', async () => {
+    const { graph } = await fixture(1);
+    const runningJob = await ctx.prisma.computationJob.create({
+      data: {
+        userId: graph.userId,
+        userGraphId: graph.id,
+        graphBlobId: graph.graphBlobId,
+        requestedAlgorithmId: 'bfs',
+        resolvedAlgorithmId: 'bfs',
+        params: {},
+        status: 'RUNNING',
+      },
+    });
+
+    const mockQueue = Object.assign(new EventEmitter(), {
+      async add() {},
+      async getJob() { return null; },
+      async getJobCounts() { return { waiting: 0, active: 0, delayed: 0 }; },
+      async close() {},
+    });
+    const mockEvents = Object.assign(new EventEmitter(), {
+      async close() {},
+    });
+    const mockPub = Object.assign(new EventEmitter(), {
+      publish: vi.fn().mockRejectedValue(new Error('Redis pub unavailable')),
+      async quit() {},
+    });
+    const mockSub = Object.assign(new EventEmitter(), {
+      subscribe: vi.fn().mockResolvedValue(1),
+      async quit() {},
+    });
+
+    const hardenedQueue = new BullMqJobQueue({
+      prisma: ctx.prisma,
+      logger: createLogger('silent'),
+      redisUrl: 'redis://unused',
+      maxWorkers: 1,
+      maxQueueDepth: 5,
+      queueClient: mockQueue,
+      eventsClient: mockEvents,
+      pubClient: mockPub,
+      subClient: mockSub,
+    } as ConstructorParameters<typeof BullMqJobQueue>[0]);
+
+    try {
+      expect(mockQueue.listenerCount('error')).toBeGreaterThanOrEqual(1);
+      expect(mockEvents.listenerCount('error')).toBeGreaterThanOrEqual(1);
+      expect(mockPub.listenerCount('error')).toBeGreaterThanOrEqual(1);
+      expect(mockSub.listenerCount('error')).toBeGreaterThanOrEqual(1);
+      expect(mockSub.subscribe).toHaveBeenCalledWith('prj1:job:terminal');
+
+      // Emitting error events should not throw uncaught exceptions
+      mockQueue.emit('error', new Error('queue err'));
+      mockEvents.emit('error', new Error('events err'));
+      mockPub.emit('error', new Error('pub err'));
+      mockSub.emit('error', new Error('sub err'));
+
+      const cancelledEvent = new Promise<JobProgressEvent>((resolve) => {
+        const off = hardenedQueue.subscribeJobEvents(runningJob.id, (ev) => {
+          off();
+          resolve(ev);
+        });
+      });
+
+      const outcome = await hardenedQueue.cancel(runningJob.id);
+      expect(outcome).toBe('CANCELLED');
+      expect(mockPub.publish).toHaveBeenCalledWith('prj1:job:cancel', runningJob.id);
+      expect(await cancelledEvent).toMatchObject({
+        jobId: runningJob.id,
+        status: 'CANCELLED',
+        stage: 'CANCELLED',
+        errorCode: 'CANCELLED_BY_USER',
+      });
+    } finally {
+      await hardenedQueue.shutdown();
+    }
+  });
 });

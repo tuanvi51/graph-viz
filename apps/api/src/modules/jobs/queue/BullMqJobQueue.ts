@@ -11,11 +11,13 @@ import type {
 } from '../../../core/queue/JobQueue.js';
 
 export const GRAPH_JOBS_QUEUE_NAME = 'graph-jobs';
+const TERMINAL_STATUSES = new Set(['COMPLETED', 'FAILED', 'TIMEOUT', 'CANCELLED']);
 
 export interface BullMqQueueClientLike {
   add(name: string, data: { jobId: string }, opts?: { jobId?: string; removeOnComplete?: boolean; removeOnFail?: boolean }): Promise<unknown>;
   getJob(jobId: string): Promise<{ remove?: () => Promise<void> } | null | undefined>;
   getJobCounts(...types: string[]): Promise<Record<string, number>>;
+  on?(event: string, listener: (...args: unknown[]) => void): void;
   close(): Promise<void>;
 }
 
@@ -27,6 +29,13 @@ export interface BullMqEventsLike {
 
 export interface RedisPubLike {
   publish(channel: string, message: string): Promise<number>;
+  on?(event: string, listener: (...args: unknown[]) => void): void;
+  quit(): Promise<unknown>;
+}
+
+export interface RedisSubLike {
+  subscribe(channel: string): Promise<unknown>;
+  on(event: string, listener: (...args: unknown[]) => void): void;
   quit(): Promise<unknown>;
 }
 
@@ -39,6 +48,7 @@ export interface BullMqJobQueueOptions {
   queueClient?: BullMqQueueClientLike;
   eventsClient?: BullMqEventsLike;
   pubClient?: RedisPubLike;
+  subClient?: RedisSubLike | null;
 }
 
 export class BullMqJobQueue implements JobQueue {
@@ -49,6 +59,7 @@ export class BullMqJobQueue implements JobQueue {
   private readonly queue: BullMqQueueClientLike;
   private readonly queueEvents: BullMqEventsLike;
   private readonly pub: RedisPubLike;
+  private readonly sub: RedisSubLike | null;
   private readonly events = new EventEmitter();
   private readonly retryTimers = new Map<string, NodeJS.Timeout>();
   private stopping = false;
@@ -73,7 +84,50 @@ export class BullMqJobQueue implements JobQueue {
     this.queueEvents =
       options.eventsClient ??
       (new QueueEvents(GRAPH_JOBS_QUEUE_NAME, { connection }) as unknown as BullMqEventsLike);
-    this.pub = options.pubClient ?? new Redis(options.redisUrl);
+    this.pub = options.pubClient ?? (new Redis(options.redisUrl) as unknown as RedisPubLike);
+    if (options.subClient !== undefined) {
+      this.sub = options.subClient;
+    } else if (options.pubClient || options.eventsClient) {
+      this.sub = null;
+    } else {
+      this.sub = new Redis(options.redisUrl) as unknown as RedisSubLike;
+    }
+
+    this.queue.on?.('error', (err: unknown) => {
+      this.logger.error({ err }, 'BullMQ queue error');
+    });
+    this.queueEvents.on('error', (err: unknown) => {
+      this.logger.error({ err }, 'BullMQ queueEvents error');
+    });
+    this.pub.on?.('error', (err: unknown) => {
+      this.logger.error({ err }, 'Redis pub client error');
+    });
+
+    if (this.sub) {
+      this.sub.on('error', (err: unknown) => {
+        this.logger.error({ err }, 'Redis sub client error');
+      });
+      this.sub.on('message', (...args: unknown[]) => {
+        const channel = args[0] as string | undefined;
+        const message = args[1] as string | undefined;
+        if (channel !== 'prj1:job:terminal' || !message) return;
+        try {
+          const parsed = JSON.parse(message) as { jobIds?: unknown };
+          if (Array.isArray(parsed.jobIds)) {
+            for (const id of parsed.jobIds) {
+              if (typeof id === 'string' && id) {
+                void this.emitPersistedStatus(id);
+              }
+            }
+          }
+        } catch (err) {
+          this.logger.warn({ err, message }, 'Invalid prj1:job:terminal payload');
+        }
+      });
+      void this.sub.subscribe('prj1:job:terminal').catch((err: unknown) => {
+        this.logger.error({ err }, 'Failed to subscribe to prj1:job:terminal');
+      });
+    }
 
     this.queueEvents.on('progress', (...args: unknown[]) => {
       const payload = args[0] as { jobId?: string; data?: { stage?: string } } | undefined;
@@ -121,6 +175,7 @@ export class BullMqJobQueue implements JobQueue {
   }
 
   private async emitPersistedStatus(jobId: string, stage?: string): Promise<void> {
+    if (this.events.listenerCount(`job:${jobId}`) === 0) return;
     try {
       const job = await this.prisma.computationJob.findUnique({
         where: { id: jobId },
@@ -195,9 +250,17 @@ export class BullMqJobQueue implements JobQueue {
     listener: (ev: JobProgressEvent) => void
   ): () => void {
     const channel = `job:${jobId}`;
-    this.events.on(channel, listener);
+    let terminalSent = false;
+    const wrapped = (ev: JobProgressEvent) => {
+      if (TERMINAL_STATUSES.has(ev.status)) {
+        if (terminalSent) return;
+        terminalSent = true;
+      }
+      listener(ev);
+    };
+    this.events.on(channel, wrapped);
     return () => {
-      this.events.off(channel, listener);
+      this.events.off(channel, wrapped);
     };
   }
 
@@ -241,7 +304,11 @@ export class BullMqJobQueue implements JobQueue {
     });
 
     if (cancelledRunning.count === 1) {
-      await this.pub.publish('prj1:job:cancel', jobId);
+      try {
+        await this.pub.publish('prj1:job:cancel', jobId);
+      } catch (err) {
+        this.logger.warn({ err, jobId }, 'Failed to publish job cancellation event');
+      }
       this.events.emit(`job:${jobId}`, {
         jobId,
         status: 'CANCELLED',
@@ -299,6 +366,7 @@ export class BullMqJobQueue implements JobQueue {
       this.queueEvents.close(),
       this.queue.close(),
       this.pub.quit(),
+      ...(this.sub ? [this.sub.quit()] : []),
     ]);
   }
 }

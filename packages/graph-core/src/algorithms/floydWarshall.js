@@ -15,7 +15,7 @@ export function reconstructFloydPath(fwResult, u, v) {
     return { ok: false, status: 'UNREACHABLE', pathVertices: [], pathEdgeIds: [], costLabel: '∞' };
   }
   const { n, cellStatus, distUnits, nextVertex, nextEdgeId } = fwResult.matrix;
-  if (u < 1 || u > n || v < 1 || v > n) {
+  if (!Number.isInteger(u) || !Number.isInteger(v) || u < 1 || u > n || v < 1 || v > n) {
     return { ok: false, status: 'INVALID', pathVertices: [], pathEdgeIds: [], costLabel: '∞' };
   }
 
@@ -129,6 +129,8 @@ export const floydWarshallAlgorithm = {
     }
 
     let ops = 0;
+    // Chặn dưới tránh phình BigInt lũy thừa -2^n qua chu trình âm mà vẫn giữ chính xác mọi đường đi DAG âm hợp lệ (>= -(n - 1) * MAX_ABS_WEIGHT_UNITS)
+    const minNegBound = -BigInt(n) * BigInt(LIMITS.MAX_ABS_WEIGHT_UNITS) * 4n;
 
     for (let k = 1; k <= n; k++) {
       if (context.signal?.aborted) return { status: 'CANCELLED' };
@@ -161,19 +163,21 @@ export const floydWarshallAlgorithm = {
           const dkj = distBig[k][j];
           if (dkj === null) continue;
 
-          const cand = dik + dkj;
+          const rawCand = dik + dkj;
+          const cand = rawCand < minNegBound ? minNegBound : rawCand;
           if (cand === distBig[i][j] && k !== i && k !== j) {
             ambiguous[i][j] = 1;
           }
           if (distBig[i][j] === null || cand < distBig[i][j]) {
-            const oldStr = formatWeightUnits(distBig[i][j]);
-            const newStr = formatWeightUnits(cand);
+            const prevDist = distBig[i][j];
             distBig[i][j] = cand;
             ambiguous[i][j] = ambiguous[i][k] || ambiguous[k][j];
             nextVertex[i][j] = nextVertex[i][k];
             nextEdgeId[i][j] = nextEdgeId[i][k];
 
             if (detailed) {
+              const oldStr = formatWeightUnits(prevDist);
+              const newStr = formatWeightUnits(cand);
               yield {
                 kind: 'step',
                 event: {

@@ -260,12 +260,23 @@ export function reconstructSingleSourcePath(fullResult, target) {
       ? Array.isArray(level) && level[target] >= 0
       : Array.isArray(fullResult.distUnits) && fullResult.distUnits[target] !== null;
 
+  const bellmanCycleMeta =
+    algoId === 'bellman_ford'
+      ? {
+          hasNegativeCycle: Boolean(fullResult.hasNegativeCycle),
+          affectedVertices: fullResult.affectedVertices || [],
+          cycleVertices: fullResult.cycleVertices || [],
+          cycleEdgeIds: fullResult.cycleEdgeIds || [],
+        }
+      : {};
+
   if (!isReachable) {
     return {
       status: 'UNREACHABLE',
       algorithmId: algoId,
       params: { source, target },
       edgeCountAfterDedup: fullResult.edgeCountAfterDedup,
+      ...bellmanCycleMeta,
       summaryKey: algoId === 'bfs' ? 'bfs.summary_unreachable' : 'dijkstra.summary_unreachable',
       summaryParams: { source, target },
       complexity: fullResult.complexity,
@@ -289,17 +300,37 @@ export function reconstructSingleSourcePath(fullResult, target) {
         focusResult: true,
       };
     }
+    const isBellmanFord = algoId === 'bellman_ford';
+    const hasNegCycle = Boolean(fullResult.hasNegativeCycle);
     return {
       status: 'FOUND',
       algorithmId: algoId,
       params: { source, target },
       edgeCountAfterDedup: fullResult.edgeCountAfterDedup,
+      ...(isBellmanFord
+        ? {
+            hasNegativeCycle: hasNegCycle,
+            affectedVertices: fullResult.affectedVertices || [],
+          }
+        : {}),
       pathVertices: [source],
       pathEdgeIds: [],
       totalWeightUnits: 0,
       totalWeightLabel: '0',
-      summaryKey: algoId === 'bellman_ford' ? 'bf.summary_path' : 'dijkstra.summary_path',
-      summaryParams: { source, target, path: String(source), cost: '0', extraNote: '' },
+      summaryKey: isBellmanFord ? 'bf.summary_path' : 'dijkstra.summary_path',
+      summaryParams: {
+        source,
+        target,
+        path: String(source),
+        cost: '0',
+        ...(isBellmanFord
+          ? {
+              extraNote: hasNegCycle
+                ? ' (Lưu ý: đồ thị có chu trình âm ở nhánh khác không ảnh hưởng tới đích).'
+                : '',
+            }
+          : {}),
+      },
       complexity: fullResult.complexity,
       focusResult: true,
     };
@@ -319,8 +350,7 @@ export function reconstructSingleSourcePath(fullResult, target) {
   pathVertices.reverse();
   pathEdgeIds.reverse();
 
-  const pathStr =
-    pathVertices.length <= 30 ? pathVertices.join(' → ') : `${source} → ... → ${target}`;
+  const pathStr = pathVertices.join(' → ');
 
   if (algoId === 'bfs') {
     const hops = level[target];
@@ -346,6 +376,7 @@ export function reconstructSingleSourcePath(fullResult, target) {
     algorithmId: algoId,
     params: { source, target },
     edgeCountAfterDedup: fullResult.edgeCountAfterDedup,
+    ...bellmanCycleMeta,
     pathVertices,
     pathEdgeIds,
     totalWeightUnits,

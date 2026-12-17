@@ -2,8 +2,8 @@ import {
   ApiError,
   ApiOfflineError,
   apiRequest,
+  executeWithAuthRefresh,
   getAccessToken,
-  refreshAccessSession,
 } from './apiClient.js';
 
 export async function createServerJob({
@@ -75,11 +75,7 @@ export async function downloadServerJobResult(id, format = 'json') {
 
   let res;
   try {
-    res = await fetchFile();
-    if (res.status === 401 && getAccessToken()) {
-      await refreshAccessSession();
-      res = await fetchFile();
-    }
+    res = await executeWithAuthRefresh(fetchFile);
   } catch (err) {
     if (err instanceof ApiError) throw err;
     throw new ApiOfflineError();
@@ -112,7 +108,7 @@ export async function downloadServerJobResult(id, format = 'json') {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function subscribeServerJobProgress(jobId, onProgress, onError) {
@@ -130,10 +126,9 @@ export function subscribeServerJobProgress(jobId, onProgress, onError) {
         });
       };
 
-      let res = await openStream();
-      if (res.status === 401 && getAccessToken()) {
-        await refreshAccessSession();
-        res = await openStream();
+      const res = await executeWithAuthRefresh(openStream);
+      if (res.status === 401 || res.status === 403) {
+        return;
       }
       if (!res.ok || !res.body) {
         onError?.(new Error(`SSE error (${res.status})`));
@@ -164,9 +159,9 @@ export function subscribeServerJobProgress(jobId, onProgress, onError) {
         }
       }
     } catch (err) {
-      if (err?.name !== 'AbortError') {
-        onError?.(err);
-      }
+      if (err?.name === 'AbortError') return;
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) return;
+      onError?.(err);
     }
   })();
 

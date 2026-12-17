@@ -1,4 +1,4 @@
-import { createWriteStream } from 'node:fs';
+import { createWriteStream, type WriteStream } from 'node:fs';
 import { unlink } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
@@ -26,6 +26,7 @@ function parseBoolField(val: string | undefined, fallback = false): boolean {
 
 async function receiveUploadedFile(
   req: Request,
+  res: Response,
   maxBytes: number
 ): Promise<{
   tempFilePath: string;
@@ -38,14 +39,26 @@ async function receiveUploadedFile(
   }
 
   return new Promise((resolve, reject) => {
-    const busboy = Busboy({
-      headers: req.headers,
-      limits: {
-        files: 1,
-        fileSize: maxBytes,
-        fields: 10,
-      },
-    });
+    let busboy: Busboy.Busboy;
+    try {
+      busboy = Busboy({
+        headers: req.headers,
+        limits: {
+          files: 1,
+          fileSize: maxBytes,
+          fields: 10,
+        },
+      });
+    } catch (err) {
+      reject(
+        new AppError(
+          400,
+          ERROR_CODES.VALIDATION_ERROR,
+          err instanceof Error ? err.message : 'Header multipart/form-data không hợp lệ'
+        )
+      );
+      return;
+    }
 
     const fields: Record<string, string> = {};
     let tempFilePath: string | null = null;
@@ -53,18 +66,53 @@ async function receiveUploadedFile(
     let fileReceived = false;
     let fileLimitHit = false;
     let writeDone: Promise<void> | null = null;
+    let outStream: WriteStream | null = null;
     let settled = false;
+
+    const cleanupListeners = () => {
+      req.off('aborted', onAborted);
+      res.off('close', onResClose);
+    };
 
     const fail = (err: Error) => {
       if (settled) return;
       settled = true;
+      cleanupListeners();
       req.unpipe(busboy);
       busboy.destroy();
-      if (tempFilePath) {
-        void unlink(tempFilePath).catch(() => {});
+
+      const finalize = () => {
+        if (tempFilePath) {
+          void unlink(tempFilePath)
+            .catch(() => {})
+            .finally(() => reject(err));
+        } else {
+          reject(err);
+        }
+      };
+
+      if (outStream && !outStream.closed) {
+        outStream.once('close', finalize);
+        if (!outStream.destroyed) {
+          outStream.destroy();
+        }
+      } else {
+        finalize();
       }
-      reject(err);
     };
+
+    const onAborted = () => {
+      fail(new AppError(400, ERROR_CODES.VALIDATION_ERROR, 'Kết nối tải lên bị ngắt giữa chừng'));
+    };
+
+    const onResClose = () => {
+      if (!req.complete) {
+        fail(new AppError(400, ERROR_CODES.VALIDATION_ERROR, 'Kết nối tải lên đã đóng trước khi hoàn tất'));
+      }
+    };
+
+    req.on('aborted', onAborted);
+    res.on('close', onResClose);
 
     busboy.on('field', (name, val) => {
       fields[name] = val;
@@ -80,14 +128,16 @@ async function receiveUploadedFile(
       tempFilePath = path.join(os.tmpdir(), `prj1-upload-${randomUUID()}.tmp`);
 
       const out = createWriteStream(tempFilePath);
-      writeDone = new Promise<void>((resWrite, rejWrite) => {
+      outStream = out;
+      const currentWriteDone = new Promise<void>((resWrite, rejWrite) => {
         out.on('finish', () => resWrite());
         out.on('error', (err) => rejWrite(err));
       });
+      currentWriteDone.catch(() => {});
+      writeDone = currentWriteDone;
 
       fileStream.on('limit', () => {
         fileLimitHit = true;
-        out.destroy();
         fail(
           new AppError(
             413,
@@ -105,6 +155,10 @@ async function receiveUploadedFile(
       fail(new AppError(400, ERROR_CODES.VALIDATION_ERROR, 'Chỉ cho phép tải lên 1 file mỗi lần'));
     });
 
+    busboy.on('fieldsLimit', () => {
+      fail(new AppError(400, ERROR_CODES.VALIDATION_ERROR, 'Số lượng trường biểu mẫu vượt quá giới hạn cho phép'));
+    });
+
     busboy.on('error', (err) => {
       fail(new AppError(400, ERROR_CODES.VALIDATION_ERROR, err instanceof Error ? err.message : 'Lỗi đọc file upload'));
     });
@@ -118,6 +172,7 @@ async function receiveUploadedFile(
       try {
         await writeDone;
         settled = true;
+        cleanupListeners();
         resolve({ tempFilePath, originalFilename, fields });
       } catch (err) {
         fail(err instanceof Error ? err : new Error('Lỗi ghi file tạm'));
@@ -143,6 +198,7 @@ export class GraphsController {
   upload = async (req: Request, res: Response): Promise<void> => {
     const { tempFilePath, originalFilename, fields } = await receiveUploadedFile(
       req,
+      res,
       this.maxUploadBytes
     );
 

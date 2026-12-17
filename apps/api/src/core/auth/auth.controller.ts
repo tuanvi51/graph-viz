@@ -1,5 +1,6 @@
 import type { CookieOptions, Request, Response } from 'express';
 import type { ChangePasswordInput, LoginInput, RegisterInput } from '@prj/shared';
+import { AppError } from '../errors/AppError.js';
 import { sendSuccess } from '../http/response.js';
 import type { AppEnv } from '../config/env.js';
 import type { AuthService, ClientMetadata } from './auth.service.js';
@@ -11,6 +12,11 @@ function extractClientMeta(req: Request): ClientMetadata {
     userAgent: req.header('user-agent') ?? null,
     ipAddress: req.ip ?? null,
   };
+}
+
+function extractRefreshCookie(req: Request): string | undefined {
+  const raw = req.cookies?.[REFRESH_COOKIE_NAME];
+  return typeof raw === 'string' && raw.length > 0 ? raw : undefined;
 }
 
 export class AuthController {
@@ -56,19 +62,21 @@ export class AuthController {
   };
 
   refresh = async (req: Request, res: Response): Promise<void> => {
-    const cookieToken = req.cookies?.[REFRESH_COOKIE_NAME] as string | undefined;
+    const cookieToken = extractRefreshCookie(req);
     try {
       const session = await this.authService.refresh(cookieToken, extractClientMeta(req));
       this.setRefreshCookie(res, session.refreshToken);
       sendSuccess(res, { accessToken: session.accessToken, user: session.user }, 200);
     } catch (err) {
-      this.clearRefreshCookie(res);
+      if (err instanceof AppError && (err.statusCode === 401 || err.statusCode === 403)) {
+        this.clearRefreshCookie(res);
+      }
       throw err;
     }
   };
 
   logout = async (req: Request, res: Response): Promise<void> => {
-    const cookieToken = req.cookies?.[REFRESH_COOKIE_NAME] as string | undefined;
+    const cookieToken = extractRefreshCookie(req);
     await this.authService.logout(cookieToken);
     this.clearRefreshCookie(res);
     sendSuccess(res, { loggedOut: true }, 200);

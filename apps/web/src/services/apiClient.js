@@ -2,6 +2,7 @@ const API_BASE = '/api/v1';
 
 let accessToken = null;
 let refreshPromise = null;
+let flightWantsExpiredNotify = false;
 let sessionExpiredListener = null;
 
 export class ApiError extends Error {
@@ -43,7 +44,10 @@ async function parseJsonSafe(res) {
   }
 }
 
-export async function refreshAccessSession() {
+export async function refreshAccessSession({ suppressExpiredEvent = false } = {}) {
+  if (!suppressExpiredEvent) {
+    flightWantsExpiredNotify = true;
+  }
   if (refreshPromise) return refreshPromise;
 
   refreshPromise = (async () => {
@@ -60,7 +64,12 @@ export async function refreshAccessSession() {
 
     const payload = await parseJsonSafe(res);
     if (!res.ok || !payload?.success) {
-      setAccessToken(null);
+      if (res.status === 401 || res.status === 403) {
+        setAccessToken(null);
+        if (flightWantsExpiredNotify) {
+          sessionExpiredListener?.();
+        }
+      }
       throw new ApiError(
         res.status,
         payload?.error?.code || 'UNAUTHORIZED',
@@ -73,9 +82,29 @@ export async function refreshAccessSession() {
     return payload.data;
   })().finally(() => {
     refreshPromise = null;
+    flightWantsExpiredNotify = false;
   });
 
   return refreshPromise;
+}
+
+export async function executeWithAuthRefresh(
+  execute,
+  { retryOnAuthError = true, suppressExpiredEvent = false } = {}
+) {
+  const usedToken = accessToken;
+  let res = await execute();
+
+  if (res.status === 401 && retryOnAuthError && usedToken) {
+    if (accessToken && accessToken !== usedToken) {
+      res = await execute();
+    } else if (accessToken === usedToken) {
+      await refreshAccessSession({ suppressExpiredEvent });
+      res = await execute();
+    }
+  }
+
+  return res;
 }
 
 export async function apiRequest(path, options = {}) {
@@ -113,26 +142,16 @@ export async function apiRequest(path, options = {}) {
     }
   };
 
-  let res = await execute();
-
   const skipRefresh =
     !retryOnAuthError ||
     path === '/auth/login' ||
     path === '/auth/register' ||
     path === '/auth/refresh';
 
-  if (res.status === 401 && !skipRefresh && accessToken) {
-    try {
-      await refreshAccessSession();
-      res = await execute();
-    } catch (err) {
-      setAccessToken(null);
-      if (!suppressExpiredEvent && !(err instanceof ApiOfflineError)) {
-        sessionExpiredListener?.();
-      }
-      throw err;
-    }
-  }
+  const res = await executeWithAuthRefresh(execute, {
+    retryOnAuthError: !skipRefresh,
+    suppressExpiredEvent,
+  });
 
   const payload = await parseJsonSafe(res);
   if (!res.ok || !payload?.success) {

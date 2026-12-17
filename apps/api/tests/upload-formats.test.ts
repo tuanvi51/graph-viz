@@ -1,6 +1,12 @@
+import { Readable } from 'node:stream';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { generateSampleGraph } from '@prj/graph-core';
+import { createApp } from '../src/app.js';
+import { loadEnv } from '../src/core/config/env.js';
+import { createLogger } from '../src/core/http/logger.js';
+import { S3StorageProvider, type S3ClientLike } from '../src/core/storage/S3StorageProvider.js';
+import { InProcessWorkerQueue } from '../src/modules/jobs/queue/InProcessWorkerQueue.js';
 import { runArtifactExpiryGc, runOrphanFileGc } from '../src/modules/cleanup/gcTasks.js';
 import { createTestContext, type TestContext } from './helpers/testApp.js';
 
@@ -295,6 +301,177 @@ describe('V2: Streaming Upload, Hygiene, Formats, Label Snapshots, CSR Preview, 
       expect(done.errorCode).toBe('OUTPUT_TOO_LARGE');
     } finally {
       await tightCtx.cleanup();
+    }
+  });
+  it('reclaims quota and removes unreferenced blobs across 6 upload+delete cycles within 150B budget', async () => {
+    const smallCtx = createTestContext({ defaultMaxStorageBytes: 150n });
+    await smallCtx.resetDb();
+    try {
+      const token = await registerOnApp(smallCtx.app, 'reclaim@example.com', 'Reclaim User');
+      for (let i = 1; i <= 6; i++) {
+        const txt = `4 4\n1 2 ${i}00\n2 3 ${i}01\n3 4 ${i}02\n4 1 ${i}03\n`;
+        const upRes = await request(smallCtx.app)
+          .post('/api/v1/graphs/upload')
+          .set('Authorization', `Bearer ${token}`)
+          .field('title', `Cycle ${i}`)
+          .field('directed', 'true')
+          .field('weighted', 'true')
+          .attach('file', Buffer.from(txt, 'utf8'), `cycle-${i}.txt`);
+
+        expect(upRes.status).toBe(201);
+
+        const delRes = await request(smallCtx.app)
+          .delete(`/api/v1/graphs/${upRes.body.data.graph.id}`)
+          .set('Authorization', `Bearer ${token}`);
+        expect(delRes.status).toBe(200);
+      }
+
+      expect(await smallCtx.prisma.graphBlob.count()).toBe(0);
+      const files = await smallCtx.storage.listFiles();
+      const totalBytes = files.reduce((sum, f) => sum + f.sizeBytes, 0);
+      expect(files).toHaveLength(0);
+      expect(totalBytes).toBeLessThanOrEqual(150);
+    } finally {
+      await smallCtx.cleanup();
+    }
+  });
+
+  it('discriminates S3 404 vs 403/ECONNREFUSED in exists() and returns clean 500 JSON on download failure', async () => {
+    const store = new Map<string, Buffer>();
+    let failHeadError: Error | null = null;
+
+    const mockS3: S3ClientLike = {
+      async send(cmd: unknown) {
+        const name = (cmd as { constructor: { name: string } }).constructor.name;
+        const input = (cmd as { input: Record<string, unknown> }).input;
+        const key = String(input.Key ?? '');
+        if (name === 'PutObjectCommand') {
+          store.set(key, input.Body as Buffer);
+          return {};
+        }
+        if (name === 'GetObjectCommand') {
+          const buf = store.get(key);
+          if (!buf) {
+            throw Object.assign(new Error('NoSuchKey'), {
+              name: 'NoSuchKey',
+              $metadata: { httpStatusCode: 404 },
+            });
+          }
+          return {
+            Body: Object.assign(Readable.from([buf]), {
+              transformToString: async () => buf.toString('utf8'),
+            }),
+          };
+        }
+        if (name === 'HeadObjectCommand') {
+          if (failHeadError) throw failHeadError;
+          if (!store.has(key)) {
+            throw Object.assign(new Error('NotFound'), {
+              name: 'NotFound',
+              $metadata: { httpStatusCode: 404 },
+            });
+          }
+          return {};
+        }
+        if (name === 'DeleteObjectCommand') {
+          store.delete(key);
+          return {};
+        }
+        return {};
+      },
+    };
+
+    const s3Storage = new S3StorageProvider({
+      bucket: 'test-bucket',
+      client: mockS3,
+    });
+
+    // 1) Unit checks on exists(): 404/NoSuchKey -> false, 403/ECONNREFUSED -> reject
+    expect(await s3Storage.exists('missing/file.json')).toBe(false);
+
+    failHeadError = Object.assign(new Error('Access Denied'), {
+      name: 'AccessDenied',
+      $metadata: { httpStatusCode: 403 },
+    });
+    await expect(s3Storage.exists('any/file.json')).rejects.toThrow('Access Denied');
+
+    failHeadError = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:9000'), {
+      code: 'ECONNREFUSED',
+    });
+    await expect(s3Storage.exists('any/file.json')).rejects.toThrow('ECONNREFUSED');
+    failHeadError = null;
+
+    // 2) End-to-end download probe with Express app backed by S3StorageProvider
+    const logger = createLogger('silent');
+    const env = loadEnv({
+      NODE_ENV: 'test',
+      PORT: '4002',
+      CORS_ORIGIN: 'http://localhost:5173',
+      LOG_LEVEL: 'silent',
+      TRUST_PROXY: 'false',
+      DATABASE_URL: process.env.DATABASE_URL,
+      JWT_ACCESS_SECRET: 'test-access-secret-key-at-least-32-characters',
+      JWT_ACCESS_TTL: '15m',
+      JWT_REFRESH_TTL_DAYS: '7',
+      COOKIE_SECURE: 'false',
+      STORAGE_DIR: ctx.storageDir,
+      RATE_LIMIT_ENABLED: 'false',
+    });
+    const s3Queue = new InProcessWorkerQueue({
+      prisma: ctx.prisma,
+      storage: s3Storage,
+      logger,
+      maxWorkers: 2,
+      maxQueueDepth: 50,
+      workerHeapMb: env.WORKER_MAX_HEAP_MB,
+      artifactTtlDays: env.ARTIFACT_TTL_DAYS,
+    });
+    const s3App = createApp({
+      env,
+      prisma: ctx.prisma,
+      storage: s3Storage,
+      logger,
+      queue: s3Queue,
+    });
+
+    try {
+      const token = await registerOnApp(s3App, 's3dl@example.com', 'S3 Download');
+      const up = await request(s3App)
+        .post('/api/v1/graphs')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ title: 'S3 Graph', rawInput: '3 2\n1 2\n2 3', directed: false, weighted: false });
+      expect(up.status).toBe(201);
+
+      const jobRes = await request(s3App)
+        .post('/api/v1/jobs')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ graphId: up.body.data.graph.id, algorithmId: 'bfs', params: { source: 1, target: 3 } });
+      expect(jobRes.status).toBe(202);
+      const done = await waitForTerminal(s3App, token, jobRes.body.data.job.id);
+      expect(done.status).toBe('COMPLETED');
+
+      failHeadError = Object.assign(new Error('Access Denied'), {
+        name: 'AccessDenied',
+        $metadata: { httpStatusCode: 403 },
+      });
+      const dl403 = await request(s3App)
+        .get(`/api/v1/jobs/${done.id}/download?format=json`)
+        .set('Authorization', `Bearer ${token}`);
+      expect(dl403.status).toBe(500);
+      expect(dl403.body.success).toBe(false);
+      expect(dl403.body.error.code).toBe('INTERNAL_ERROR');
+
+      failHeadError = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:9000'), {
+        code: 'ECONNREFUSED',
+      });
+      const dlConnRefused = await request(s3App)
+        .get(`/api/v1/jobs/${done.id}/download?format=txt`)
+        .set('Authorization', `Bearer ${token}`);
+      expect(dlConnRefused.status).toBe(500);
+      expect(dlConnRefused.body.success).toBe(false);
+      expect(dlConnRefused.body.error.code).toBe('INTERNAL_ERROR');
+    } finally {
+      await s3Queue.shutdown(2000);
     }
   });
 });

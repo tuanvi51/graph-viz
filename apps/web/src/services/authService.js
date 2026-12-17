@@ -19,7 +19,7 @@ export async function checkBackendHealth() {
 
 export async function tryRestoreSession() {
   try {
-    const session = await refreshAccessSession();
+    const session = await refreshAccessSession({ suppressExpiredEvent: true });
     return { status: 'authenticated', user: session.user };
   } catch (err) {
     if (err instanceof ApiOfflineError || err?.status >= 500) {

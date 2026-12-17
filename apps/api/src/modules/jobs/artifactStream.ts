@@ -166,7 +166,8 @@ async function* arrayValues(open: OpenSource, field: string, signal: AbortSignal
 async function* textChunks(open: OpenSource, format: 'txt' | 'csv', labels: LabelMap, signal: AbortSignal) {
   yield format === 'csv' ? 'type,u,v,weight' : '# Graph Algorithm Result\n';
   const { root, result, counts } = await inspect(open, signal);
-  const edges = edgeFields.find(field => counts.has(field));
+  const omitCycle = result.status === 'UNREACHABLE';
+  const edges = edgeFields.find(field => !(omitCycle && field === 'cycleEdgeIds') && counts.has(field));
   const visits = visitFields.find(field => counts.has(field));
   if (format === 'csv') {
     if (edges && counts.get(edges)! > 0) {
@@ -187,7 +188,7 @@ async function* textChunks(open: OpenSource, format: 'txt' | 'csv', labels: Labe
   yield `# Status: ${result.status || 'UNKNOWN'}\n# GraphHash: ${root.graphHash}\n# ComputeTimeMs: ${root.computeTimeMs}`;
   if (result.totalWeightLabel !== undefined) yield `\n# TotalWeight: ${result.totalWeightLabel}`;
   if (result.hops !== undefined) yield `\n# Hops: ${result.hops}`;
-  const vertices = pathFields.find(field => counts.has(field));
+  const vertices = pathFields.find(field => !(omitCycle && field === 'cycleVertices') && counts.has(field));
   if (vertices && counts.get(vertices)! > 0) {
     yield '\nPATH: ';
     let first = true;

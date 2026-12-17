@@ -24,13 +24,28 @@ export const JOB_STATUSES = [
 export type AlgorithmId = (typeof ALGORITHM_IDS)[number];
 export type JobStatusDto = (typeof JOB_STATUSES)[number];
 
+function strictIntVertexSchema(max: number) {
+  return z.preprocess((v) => {
+    if (typeof v === 'number') return v;
+    if (typeof v === 'string') {
+      const trimmed = v.trim();
+      if (/^\d+$/.test(trimmed)) return Number(trimmed);
+    }
+    return v;
+  }, z.number().int().min(1).max(max));
+}
+
+function optionalVertexSchema(max = 100_000) {
+  return z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? undefined : v),
+    strictIntVertexSchema(max).optional()
+  );
+}
+
 export const jobParamsSchema = z
   .object({
-    source: z.coerce.number().int().min(1).optional(),
-    target: z.preprocess(
-      (v) => (v === '' || v === null || v === undefined ? undefined : v),
-      z.coerce.number().int().min(1).optional()
-    ),
+    source: optionalVertexSchema(100_000),
+    target: optionalVertexSchema(100_000),
     dfsMode: z.enum(['cycle', 'path', 'traversal']).optional(),
   })
   .default({});
@@ -81,8 +96,8 @@ export const downloadFormatSchema = z.object({
 });
 
 export const pairQuerySchema = z.object({
-  u: z.coerce.number().int().min(1),
-  v: z.coerce.number().int().min(1),
+  u: strictIntVertexSchema(1_000),
+  v: strictIntVertexSchema(1_000),
 });
 
 export interface PairQueryResultDto {

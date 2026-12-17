@@ -29,6 +29,7 @@ export class AuthRepository {
     now: Date
   ): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${userId}))`;
       await tx.user.update({
         where: { id: userId },
         data: { passwordHash },
@@ -75,6 +76,7 @@ export class AuthRepository {
     now: Date;
   }): Promise<boolean> {
     return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${params.userId}))`;
       const updated = await tx.refreshToken.updateMany({
         where: { id: params.oldTokenId, revokedAt: null },
         data: { revokedAt: params.now },
@@ -103,9 +105,12 @@ export class AuthRepository {
   }
 
   async revokeAllUserRefreshTokens(userId: string, now: Date): Promise<void> {
-    await this.prisma.refreshToken.updateMany({
-      where: { userId, revokedAt: null },
-      data: { revokedAt: now },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${userId}))`;
+      await tx.refreshToken.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: now },
+      });
     });
   }
 }

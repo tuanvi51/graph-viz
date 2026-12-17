@@ -33,7 +33,8 @@ export class S3StorageProvider implements StorageProvider {
 
   constructor(options: S3StorageOptions) {
     this.bucket = options.bucket;
-    this.keyPrefix = options.keyPrefix ? options.keyPrefix.replace(/^\/+|\/+$/g, '') + '/' : '';
+    const cleanPrefix = (options.keyPrefix ?? '').replace(/^\/+|\/+$/g, '');
+    this.keyPrefix = cleanPrefix ? `${cleanPrefix}/` : '';
     this.client =
       options.client ??
       new S3Client({
@@ -135,8 +136,21 @@ export class S3StorageProvider implements StorageProvider {
         })
       );
       return true;
-    } catch {
-      return false;
+    } catch (err) {
+      const s3Err = err as {
+        name?: string;
+        message?: string;
+        $metadata?: { httpStatusCode?: number };
+      };
+      if (
+        s3Err?.name === 'NotFound' ||
+        s3Err?.name === 'NoSuchKey' ||
+        s3Err?.message === 'NotFound' ||
+        s3Err?.$metadata?.httpStatusCode === 404
+      ) {
+        return false;
+      }
+      throw err;
     }
   }
 

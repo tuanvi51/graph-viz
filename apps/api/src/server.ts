@@ -30,6 +30,7 @@ const storage =
         endpoint: env.S3_ENDPOINT,
         accessKeyId: env.S3_ACCESS_KEY_ID,
         secretAccessKey: env.S3_SECRET_ACCESS_KEY,
+        keyPrefix: env.S3_KEY_PREFIX,
       })
     : new LocalDiskStorage(env.STORAGE_DIR);
 
@@ -63,13 +64,28 @@ const server = app.listen(env.PORT, () => {
   );
 });
 
+let gcRunning = false;
+async function runGc(): Promise<void> {
+  if (gcRunning) return;
+  gcRunning = true;
+  try {
+    try {
+      await runArtifactExpiryGc(prisma, storage, logger);
+    } catch (err) {
+      logger.error({ err }, 'Artifact expiry GC failed');
+    }
+    try {
+      await runOrphanFileGc(prisma, storage, 24 * 60 * 60 * 1000, logger);
+    } catch (err) {
+      logger.error({ err }, 'Orphan file GC failed');
+    }
+  } finally {
+    gcRunning = false;
+  }
+}
+
 const gcInterval = setInterval(() => {
-  void runArtifactExpiryGc(prisma, storage, logger).catch((err) => {
-    logger.error({ err }, 'Artifact expiry GC failed');
-  });
-  void runOrphanFileGc(prisma, storage, 24 * 60 * 60 * 1000, logger).catch((err) => {
-    logger.error({ err }, 'Orphan file GC failed');
-  });
+  void runGc();
 }, 6 * 60 * 60 * 1000);
 gcInterval.unref();
 

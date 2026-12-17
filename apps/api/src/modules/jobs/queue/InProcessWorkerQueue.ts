@@ -323,6 +323,17 @@ export class InProcessWorkerQueue implements JobQueue {
               data: { status: 'RUNNING', startedAt: new Date() },
             });
             if (claimed.count === 1) {
+              if (existingExec.settled || this.activeExecutions.get(cacheKey) !== existingExec) {
+                const reverted = await this.prisma.computationJob.updateMany({
+                  where: { id: nextJobId, status: 'RUNNING' },
+                  data: { status: 'PENDING', startedAt: null },
+                });
+                if (reverted.count === 1 && !this.stopping) {
+                  this.pendingIds.unshift(nextJobId);
+                  this.pendingSet.add(nextJobId);
+                }
+                continue;
+              }
               existingExec.waiters.add(nextJobId);
               this.executionByJobId.set(nextJobId, existingExec);
               this.emitJobEvent({

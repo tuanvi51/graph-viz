@@ -35,11 +35,20 @@ function toUserDto(user: User): UserDto {
 export type UserQuotaProvider = (userId: string) => Promise<UserQuotaDto | undefined>;
 
 export class AuthService {
+  private readonly inFlightRefreshes = new Map<string, Promise<AuthResult>>();
+
   constructor(
     private readonly repo: AuthRepository,
     private readonly tokenService: TokenService,
     private readonly quotaProvider?: UserQuotaProvider
   ) {}
+
+  async assertActiveUser(userId: string): Promise<void> {
+    const user = await this.repo.findUserById(userId);
+    if (!user || !user.isActive) {
+      throw new AppError(403, ERROR_CODES.FORBIDDEN, 'Tài khoản đã bị vô hiệu hóa');
+    }
+  }
 
   private async issueSession(user: User, meta: ClientMetadata): Promise<AuthResult> {
     const userDto = toUserDto(user);
@@ -106,6 +115,21 @@ export class AuthService {
     }
 
     const tokenHash = this.tokenService.hashRefreshToken(rawRefreshToken);
+    const inFlight = this.inFlightRefreshes.get(tokenHash);
+    if (inFlight) {
+      return inFlight;
+    }
+
+    const pending = this.executeRefresh(tokenHash, meta).finally(() => {
+      if (this.inFlightRefreshes.get(tokenHash) === pending) {
+        this.inFlightRefreshes.delete(tokenHash);
+      }
+    });
+    this.inFlightRefreshes.set(tokenHash, pending);
+    return pending;
+  }
+
+  private async executeRefresh(tokenHash: string, meta: ClientMetadata): Promise<AuthResult> {
     const stored = await this.repo.findRefreshTokenByHash(tokenHash);
     if (!stored) {
       throw new AppError(401, ERROR_CODES.UNAUTHORIZED, 'Refresh token không hợp lệ');
@@ -175,6 +199,9 @@ export class AuthService {
     if (!user) {
       throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Không tìm thấy tài khoản');
     }
+    if (!user.isActive) {
+      throw new AppError(403, ERROR_CODES.FORBIDDEN, 'Tài khoản đã bị vô hiệu hóa');
+    }
 
     const matches = await bcrypt.compare(input.currentPassword, user.passwordHash);
     if (!matches) {
@@ -189,6 +216,9 @@ export class AuthService {
     const user = await this.repo.findUserById(userId);
     if (!user) {
       throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Không tìm thấy tài khoản');
+    }
+    if (!user.isActive) {
+      throw new AppError(403, ERROR_CODES.FORBIDDEN, 'Tài khoản đã bị vô hiệu hóa');
     }
     const quota = this.quotaProvider ? await this.quotaProvider(userId) : undefined;
     return {

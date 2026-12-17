@@ -242,7 +242,7 @@ export class JobsService {
           const rawFw = JSON.parse(await this.storage.getText(fwCache.outputStorageKey)) as {
             result?: Record<string, unknown>;
           };
-          if (rawFw.result) {
+          if (rawFw.result && !(resolvedAlgorithmId === 'bellman_ford' && Boolean(rawFw.result.hasNegativeCycle))) {
             const fwPair = reconstructFloydPath(rawFw.result, effectiveSource, target);
             const fwEdgeCount = rawFw.result.edgeCountAfterDedup as number | undefined;
             const matrix = rawFw.result.matrix as {
@@ -306,6 +306,9 @@ export class JobsService {
             ? { totalWeightLabel: derivedResult.totalWeightLabel }
             : {}),
           ...(derivedResult.hops !== undefined ? { hops: derivedResult.hops } : {}),
+          ...(derivedResult.hasNegativeCycle !== undefined
+            ? { hasNegativeCycle: derivedResult.hasNegativeCycle }
+            : {}),
         };
 
         const preview = extractPreviewSubgraph(
@@ -567,7 +570,18 @@ export class JobsService {
       `result-${job.resolvedAlgorithmId}-${job.id.slice(0, 8)}.${meta.extension}`
     );
 
-    if (format === 'json' && !job.labelMapStorageKey && this.storage.getReadStream) {
+    if (!this.storage.getReadStream) {
+      throw new AppError(500, ERROR_CODES.INTERNAL_ERROR, 'Storage không hỗ trợ đọc artifact theo luồng');
+    }
+    if (typeof this.storage.exists === 'function' && !(await this.storage.exists(job.outputStorageKey))) {
+      throw new AppError(
+        410,
+        ERROR_CODES.ARTIFACT_EXPIRED,
+        'File kết quả đã hết hạn lưu trữ, vui lòng chạy lại tác vụ'
+      );
+    }
+
+    if (format === 'json' && !job.labelMapStorageKey) {
       const stream = await this.storage.getReadStream(job.outputStorageKey);
       return {
         filename,
@@ -577,9 +591,6 @@ export class JobsService {
     }
 
     const labelMap = await this.loadLabelMap(job.labelMapStorageKey);
-    if (!this.storage.getReadStream) {
-      throw new AppError(500, ERROR_CODES.INTERNAL_ERROR, 'Storage không hỗ trợ đọc artifact theo luồng');
-    }
     const storageKey = job.outputStorageKey;
     const stream = streamArtifact(() => this.storage.getReadStream!(storageKey), format, labelMap);
 

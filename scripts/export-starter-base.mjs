@@ -148,9 +148,11 @@ export function createApp(deps: AppDependencies): Express {
   const rateLimiters = createRateLimiters({ enabled: env.RATE_LIMIT_ENABLED });
 
   const tokenService = new TokenService(env);
-  const authenticate = createAuthenticateMiddleware(tokenService);
   const authRepo = new AuthRepository(prisma);
   const authService = new AuthService(authRepo, tokenService);
+  const authenticate = createAuthenticateMiddleware(tokenService, (userId) =>
+    authService.assertActiveUser(userId)
+  );
   const authController = new AuthController(authService, env);
 
   app.use('/api/v1/health', createHealthRouter(prisma));

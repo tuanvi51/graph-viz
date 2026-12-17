@@ -1,9 +1,9 @@
-import { ALGORITHM_REGISTRY } from '@prj/graph-core/algorithms';
+import { getAlgorithmById } from '@prj/graph-core/algorithms';
 import { canonicalizeGraph } from '@prj/graph-core/canonicalizer';
 import { LIMITS } from '../config/limits.js';
 
 function run(algorithmId, graph, params) {
-  const algo = ALGORITHM_REGISTRY[algorithmId];
+  const algo = getAlgorithmById(algorithmId, graph);
   if (!algo) throw new Error(`Không tìm thấy thuật toán "${algorithmId}".`);
   const validation = algo.validate?.(graph, params) ?? { ok: true };
   if (!validation.ok) return {
@@ -17,11 +17,14 @@ function run(algorithmId, graph, params) {
   return { ...step.value, computeMs: Number((performance.now() - start).toFixed(2)) };
 }
 
-self.onmessage = ({ data: { graph, params, algoA, algoB } }) => {
+self.onmessage = ({ data: { graph, params, paramsA, paramsB, algoA, algoB } }) => {
   try {
     const canon = canonicalizeGraph(graph);
     self.postMessage({ comparison: {
-      algoA, algoB, resA: run(algoA, canon, params), resB: run(algoB, canon, params),
+      algoA,
+      algoB,
+      resA: run(algoA, canon, paramsA ?? params),
+      resB: run(algoB, canon, paramsB ?? params),
     } });
   } catch (error) {
     self.postMessage({ error: error?.message || 'Không chạy được so sánh.' });

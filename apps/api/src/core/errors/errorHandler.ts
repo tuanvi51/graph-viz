@@ -28,6 +28,12 @@ export function createErrorHandler(logger: Logger, isProduction: boolean) {
   ): void {
     const requestId = req.requestId;
 
+    if (res.headersSent || res.destroyed) {
+      logger.error({ err, requestId }, 'Error after headers sent');
+      if (!res.destroyed) res.end();
+      return;
+    }
+
     if (err instanceof AppError) {
       const body: ApiErrorResponse = {
         success: false,
@@ -98,6 +104,24 @@ export function createErrorHandler(logger: Logger, isProduction: boolean) {
         res.status(404).json(body);
         return;
       }
+    }
+
+    if (
+      typeof err === 'object' &&
+      err !== null &&
+      ((err as { status?: number }).status === 413 ||
+        (err as { type?: string }).type === 'entity.too.large')
+    ) {
+      const body: ApiErrorResponse = {
+        success: false,
+        error: {
+          code: ERROR_CODES.VALIDATION_ERROR,
+          message: 'Dữ liệu tải lên vượt quá dung lượng cho phép',
+          ...(requestId ? { requestId } : {}),
+        },
+      };
+      res.status(413).json(body);
+      return;
     }
 
     logger.error({ err, requestId, path: req.originalUrl, method: req.method }, 'Unhandled API error');

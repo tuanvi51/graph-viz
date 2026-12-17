@@ -4,6 +4,50 @@ import { AppError } from '../../core/errors/AppError.js';
 
 export type UserGraphWithBlob = UserGraph & { graphBlob: GraphBlob };
 
+/**
+ * Deletes a GraphBlob (and any soft-deleted UserGraph rows still pointing to it
+ * due to ON DELETE RESTRICT) only when active UserGraph, ComputationJob, and
+ * ComputationCache reference counts are all zero.
+ */
+export async function purgeUnreferencedGraphBlob(
+  prisma: PrismaClient,
+  graphBlobId: string,
+  graphHash?: string
+): Promise<boolean> {
+  return prisma.$transaction(async (tx) => {
+    const hashToLock =
+      graphHash ??
+      (
+        await tx.graphBlob.findUnique({
+          where: { id: graphBlobId },
+          select: { graphHash: true },
+        })
+      )?.graphHash;
+    if (!hashToLock) {
+      return false;
+    }
+
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(2, hashtext(${hashToLock}))`;
+    const [activeGraphRefs, jobRefs, cacheRefs] = await Promise.all([
+      tx.userGraph.count({ where: { graphBlobId, deletedAt: null } }),
+      tx.computationJob.count({ where: { graphBlobId } }),
+      tx.computationCache.count({ where: { graphBlobId } }),
+    ]);
+    if (activeGraphRefs > 0 || jobRefs > 0 || cacheRefs > 0) {
+      return false;
+    }
+
+    // Remove soft-deleted UserGraph rows so ON DELETE RESTRICT allows purging the unreferenced GraphBlob.
+    await tx.userGraph.deleteMany({
+      where: { graphBlobId, deletedAt: { not: null } },
+    });
+    const deleted = await tx.graphBlob.deleteMany({
+      where: { id: graphBlobId },
+    });
+    return deleted.count > 0;
+  });
+}
+
 export class GraphsRepository {
   constructor(private readonly prisma: PrismaClient) {}
 
@@ -31,9 +75,11 @@ export class GraphsRepository {
       metadata?: Record<string, unknown>;
     };
     defaultMaxStorageBytes: bigint;
-  }): Promise<{ userGraph: UserGraphWithBlob; blobStorageKeyUsed: string }> {
+    requireExistingBlob?: boolean;
+  }): Promise<{ userGraph: UserGraphWithBlob; blobStorageKeyUsed: string } | null> {
     return this.prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${params.userGraph.userId}))`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(1, hashtext(${params.userGraph.userId}))`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(2, hashtext(${params.blob.graphHash}))`;
 
       const quota = await tx.userQuota.findUnique({
         where: { userId: params.userGraph.userId },
@@ -57,14 +103,25 @@ export class GraphsRepository {
         );
       }
 
-      await tx.graphBlob.createMany({
-        data: [params.blob],
-        skipDuplicates: true,
-      });
+      let blob: GraphBlob;
+      if (params.requireExistingBlob) {
+        const existing = await tx.graphBlob.findUnique({
+          where: { graphHash: params.blob.graphHash },
+        });
+        if (!existing) {
+          return null;
+        }
+        blob = existing;
+      } else {
+        await tx.graphBlob.createMany({
+          data: [params.blob],
+          skipDuplicates: true,
+        });
 
-      const blob = await tx.graphBlob.findUniqueOrThrow({
-        where: { graphHash: params.blob.graphHash },
-      });
+        blob = await tx.graphBlob.findUniqueOrThrow({
+          where: { graphHash: params.blob.graphHash },
+        });
+      }
 
       const userGraph = await tx.userGraph.create({
         data: {
@@ -114,11 +171,55 @@ export class GraphsRepository {
     });
   }
 
-  async softDeleteUserGraph(id: string, userId: string): Promise<boolean> {
-    const res = await this.prisma.userGraph.updateMany({
-      where: { id, userId, deletedAt: null },
-      data: { deletedAt: new Date() },
+  async softDeleteUserGraph(
+    id: string,
+    userId: string
+  ): Promise<{
+    graphBlobId: string;
+    graphHash: string;
+    labelMapStorageKey: string | null;
+    blobStorageKey: string;
+  } | null> {
+    return this.prisma.$transaction(async (tx) => {
+      const existing = await tx.userGraph.findFirst({
+        where: { id, userId, deletedAt: null },
+        select: {
+          id: true,
+          graphBlobId: true,
+          labelMapStorageKey: true,
+          graphBlob: { select: { storageKey: true, graphHash: true } },
+        },
+      });
+      if (!existing) return null;
+
+      const res = await tx.userGraph.updateMany({
+        where: { id, userId, deletedAt: null },
+        data: { deletedAt: new Date() },
+      });
+      if (res.count !== 1) return null;
+
+      return {
+        graphBlobId: existing.graphBlobId,
+        graphHash: existing.graphBlob.graphHash,
+        labelMapStorageKey: existing.labelMapStorageKey,
+        blobStorageKey: existing.graphBlob.storageKey,
+      };
     });
-    return res.count === 1;
+  }
+
+  async isLabelMapReferenced(labelMapStorageKey: string): Promise<boolean> {
+    const [activeGraphRefs, jobRefs] = await Promise.all([
+      this.prisma.userGraph.count({
+        where: { labelMapStorageKey, deletedAt: null },
+      }),
+      this.prisma.computationJob.count({
+        where: { labelMapStorageKey },
+      }),
+    ]);
+    return activeGraphRefs > 0 || jobRefs > 0;
+  }
+
+  async deleteBlobIfUnreferenced(graphBlobId: string, graphHash?: string): Promise<boolean> {
+    return purgeUnreferencedGraphBlob(this.prisma, graphBlobId, graphHash);
   }
 }

@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@prisma/client';
 import type { Logger } from 'pino';
 import type { StorageProvider } from '../../core/storage/StorageProvider.js';
+import { purgeUnreferencedGraphBlob } from '../graphs/graphs.repository.js';
 
 /**
  * Chính sách 1: Dọn artifact hết hạn theo artifactExpiresAt / ComputationCache.expiresAt.
@@ -39,14 +40,20 @@ export async function runArtifactExpiryGc(
 
   if (expiredJobsRows.length > 0) {
     await prisma.computationJob.updateMany({
-      where: { id: { in: expiredJobsRows.map((r) => r.id) } },
+      where: {
+        id: { in: expiredJobsRows.map((r) => r.id) },
+        artifactExpiresAt: { lte: now },
+      },
       data: { outputStorageKey: null },
     });
   }
 
   if (expiredCacheRows.length > 0) {
     await prisma.computationCache.updateMany({
-      where: { id: { in: expiredCacheRows.map((r) => r.id) } },
+      where: {
+        id: { in: expiredCacheRows.map((r) => r.id) },
+        expiresAt: { lte: now },
+      },
       data: { outputStorageKey: null },
     });
   }
@@ -93,6 +100,25 @@ export async function runOrphanFileGc(
 
   const files = await storage.listFiles();
   const cutoff = Date.now() - minAgeMs;
+  const fileByKey = new Map(files.map((f) => [f.storageKey, f]));
+
+  const unreferencedBlobs = await prisma.graphBlob.findMany({
+    where: {
+      userGraphs: { none: { deletedAt: null } },
+      jobs: { none: {} },
+      caches: { none: {} },
+    },
+    select: { id: true, storageKey: true, graphHash: true },
+  });
+
+  for (const blob of unreferencedBlobs) {
+    const fileEntry = fileByKey.get(blob.storageKey);
+    if (fileEntry && fileEntry.mtimeMs > cutoff) {
+      continue;
+    }
+    await purgeUnreferencedGraphBlob(prisma, blob.id, blob.graphHash);
+  }
+
   const oldFiles = files.filter((f) => f.mtimeMs <= cutoff);
   if (oldFiles.length === 0) {
     return { scanned: files.length, deleted: 0 };
@@ -101,7 +127,7 @@ export async function runOrphanFileGc(
   const [blobs, userGraphs, jobs, caches] = await Promise.all([
     prisma.graphBlob.findMany({ select: { storageKey: true } }),
     prisma.userGraph.findMany({
-      where: { labelMapStorageKey: { not: null } },
+      where: { labelMapStorageKey: { not: null }, deletedAt: null },
       select: { labelMapStorageKey: true },
     }),
     prisma.computationJob.findMany({

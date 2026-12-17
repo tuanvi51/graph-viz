@@ -31,6 +31,10 @@ import {
   downloadServerJobResult,
   getServerJob,
 } from './services/jobService.js';
+import {
+  buildEffectiveAlgoParams,
+  clampParamsToGraph,
+} from './utils/vertexLabels.js';
 
 const INITIAL_PRESET = PRESETS[0];
 
@@ -71,7 +75,11 @@ export default function App() {
 
   // UI phụ trợ
   const [isPresentation, setIsPresentation] = useState(false);
-  const [reduceMotion, setReduceMotion] = useState(false);
+  const [reduceMotion, setReduceMotion] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches)
+  );
   const [mobileTab, setMobileTab] = useState('canvas');
 
   // Tài khoản & lưu đồ thị (Guest mode mặc định hoạt động ngay cả khi backend tắt)
@@ -88,11 +96,45 @@ export default function App() {
   const [saveGraphState, setSaveGraphState] = useState({ saving: false, message: '', isError: false });
   const [activeSavedGraph, setActiveSavedGraph] = useState(null);
   const [privateCache, setPrivateCache] = useState(false);
-  const [serverJobState, setServerJobState] = useState({ submitting: false, job: null, error: '' });
+  const [serverJobState, setServerJobState] = useState({
+    submitting: false,
+    actionBusy: false,
+    job: null,
+    error: '',
+  });
 
   const controllerRef = useRef(null);
   const workerClientRef = useRef(null);
   const historyStoreRef = useRef(null);
+  const prevUserIdRef = useRef(user?.id ?? null);
+  const graphRef = useRef(graph);
+  const paramsRef = useRef(params);
+  const appliedSnapshotRef = useRef({
+    rawInput: INITIAL_PRESET.rawInput,
+    directed: INITIAL_PRESET.directed,
+    weighted: INITIAL_PRESET.weighted,
+  });
+
+  graphRef.current = graph;
+  paramsRef.current = params;
+
+  const clearAccountScopedState = useCallback(() => {
+    setSavedDrawerOpen(false);
+    setHistoryDrawerOpen(false);
+    setLargeJobOpen(false);
+    setLargeSavedGraph(null);
+    setActiveSavedGraph(null);
+    setServerJobState({ submitting: false, actionBusy: false, job: null, error: '' });
+    setSaveGraphState({ saving: false, message: '', isError: false });
+  }, []);
+
+  useEffect(() => {
+    const nextUserId = user?.id ?? null;
+    if (prevUserIdRef.current !== nextUserId) {
+      prevUserIdRef.current = nextUserId;
+      clearAccountScopedState();
+    }
+  }, [user?.id, clearAccountScopedState]);
 
   // Khởi tạo Worker client + cleanup đúng chuẩn React Strict Mode
   useEffect(() => {
@@ -110,8 +152,7 @@ export default function App() {
     setSessionExpiredListener(() => {
       if (!active) return;
       setUser(null);
-      setSavedDrawerOpen(false);
-      setHistoryDrawerOpen(false);
+      clearAccountScopedState();
       setSessionNotice('Phiên đăng nhập đã hết hạn. Ứng dụng đã chuyển về chế độ Khách và vẫn giữ nguyên đồ thị hiện tại.');
     });
 
@@ -146,20 +187,59 @@ export default function App() {
   }, []);
 
   const applyParsedGraph = async (text, nextDirected, nextWeighted, displayLabels = null) => {
-    const id=++requestRef.current;
+    const parsed = parseGraphInput(text, {
+      directed: nextDirected,
+      weighted: nextWeighted,
+      prevGraph: graphRef.current,
+    });
+    if (!parsed.ok) {
+      setParseError(parsed.error);
+      return false;
+    }
+    const id = ++requestRef.current;
     layoutClientRef.current?.cancel();
-    const parsed=parseGraphInput(text,{directed:nextDirected,weighted:nextWeighted,prevGraph:graph});
-    if(!parsed.ok){setParseError(parsed.error);setLayoutPending(false);return false;}
     if (displayLabels) parsed.graph.displayLabels = { ...displayLabels };
-    setLayoutPending(true);setParseError(null);
+    setLayoutPending(true);
+    setParseError(null);
     try {
-      const next=await layoutClientRef.current.requestLayout(parsed.graph);
-      if(id!==requestRef.current)return false;
-      resetSimulation();setGraph(parsed.graph);setPositions(next.positions);setLayout(next);
+      const next = await layoutClientRef.current.requestLayout(parsed.graph);
+      if (id !== requestRef.current) return false;
+      const clampedParams = clampParamsToGraph(paramsRef.current, parsed.graph.n);
+      resetSimulation();
+      graphRef.current = parsed.graph;
+      paramsRef.current = clampedParams;
+      appliedSnapshotRef.current = {
+        rawInput: text,
+        directed: nextDirected,
+        weighted: nextWeighted,
+      };
+      setGraph(parsed.graph);
+      setParams(clampedParams);
+      setPositions(next.positions);
+      setLayout(next);
       setSessionNotice('');
       return true;
-    } catch(e){if(id===requestRef.current&&e.name!=='LayoutCancelledError')setParseError({reason:e.message,suggestion:'Hãy thử nạp lại.'});}
-    finally {if(id===requestRef.current)setLayoutPending(false);}
+    } catch (e) {
+      if (id === requestRef.current && e.name !== 'LayoutCancelledError') {
+        setParseError({ reason: e.message, suggestion: 'Hãy thử nạp lại.' });
+      }
+      return false;
+    } finally {
+      if (id === requestRef.current) setLayoutPending(false);
+    }
+  };
+
+  const ensureAppliedGraph = async () => {
+    const snap = appliedSnapshotRef.current;
+    if (
+      snap &&
+      snap.rawInput === rawInput &&
+      snap.directed === directed &&
+      snap.weighted === weighted
+    ) {
+      return true;
+    }
+    return Boolean(await applyParsedGraph(rawInput, directed, weighted));
   };
   const handleUseExample=()=>{
     const p=getInputExample({directed,weighted});
@@ -271,6 +351,8 @@ export default function App() {
   };
 
   const handleRunServerJob = async () => {
+    const synced = await ensureAppliedGraph();
+    if (!synced) return;
     setServerJobState({ submitting: true, job: null, error: '' });
     try {
       let graphId = activeSavedGraph?.id;
@@ -299,7 +381,7 @@ export default function App() {
       const job = await createServerJob({
         graphId,
         algorithmId,
-        params,
+        params: buildEffectiveAlgoParams(algorithmId, paramsRef.current),
         cacheScope: privateCache ? 'PRIVATE' : 'SHARED',
       });
       setServerJobState({ submitting: false, job, error: '' });
@@ -312,24 +394,37 @@ export default function App() {
     }
   };
 
+  const handleOpenCompare = async () => {
+    const synced = await ensureAppliedGraph();
+    if (!synced) return;
+    setCompareOpen(true);
+  };
+
   const handleCancelServerJob = async (jobId) => {
+    if (serverJobState.actionBusy) return;
+    setServerJobState((prev) => ({ ...prev, actionBusy: true, error: '' }));
     try {
       const updated = await cancelServerJob(jobId);
-      setServerJobState((prev) => ({ ...prev, job: updated, error: '' }));
+      setServerJobState((prev) => ({ ...prev, actionBusy: false, job: updated, error: '' }));
     } catch (err) {
       setServerJobState((prev) => ({
         ...prev,
+        actionBusy: false,
         error: err?.message || 'Không hủy được tác vụ.',
       }));
     }
   };
 
   const handleDownloadServerJob = async (jobId) => {
+    if (serverJobState.actionBusy) return;
+    setServerJobState((prev) => ({ ...prev, actionBusy: true, error: '' }));
     try {
       await downloadServerJobResult(jobId);
+      setServerJobState((prev) => ({ ...prev, actionBusy: false }));
     } catch (err) {
       setServerJobState((prev) => ({
         ...prev,
+        actionBusy: false,
         error: err?.message || 'Không tải được file kết quả.',
       }));
     }
@@ -338,66 +433,64 @@ export default function App() {
   const handleLogout = async () => {
     await logoutAccount();
     setUser(null);
-    setSavedDrawerOpen(false);
-    setHistoryDrawerOpen(false);
-    setActiveSavedGraph(null);
-    setServerJobState({ submitting: false, job: null, error: '' });
-    setSaveGraphState({ saving: false, message: '', isError: false });
+    clearAccountScopedState();
   };
-  const executeAlgorithm = useCallback(
-    (fastMode) => {
-      if (!graph || !workerClientRef.current) return;
-      setIsPlaying(false);
-      setRunStatus('RUNNING');
-      setResult(null);
-      setFloydPairInfo(null);
-      setHistoryTruncated(false);
-      setCurrentStep(0);
+  const executeAlgorithm = async (fastMode) => {
+    if (!workerClientRef.current) return;
+    const synced = await ensureAppliedGraph();
+    if (!synced || !graphRef.current) return;
+    const activeGraph = graphRef.current;
+    const effectiveParams = buildEffectiveAlgoParams(algorithmId, paramsRef.current);
 
-      const store = new SimulationHistoryStore(graph.n);
-      historyStoreRef.current = store;
-      setHistoryVersion((v) => v + 1);
+    setIsPlaying(false);
+    setRunStatus('RUNNING');
+    setResult(null);
+    setFloydPairInfo(null);
+    setHistoryTruncated(false);
+    setCurrentStep(0);
 
-      workerClientRef.current.startRun({
-        algorithmId,
-        graph,
-        params: { ...params, fastMode },
-        limits: LIMITS,
-        onChunk: (events, truncated) => {
-          if (store.appendEvents(events) > 0) {
-            setHistoryVersion((v) => v + 1);
-          }
-          if (truncated || store.truncated) setHistoryTruncated(true);
-        },
-        onDone: (finalRes, truncated) => {
-          setResult(finalRes);
-          setRunStatus(finalRes?.status || 'FOUND');
-          if (truncated || store.truncated) setHistoryTruncated(true);
-          if (!fastMode && store.length > 0) {
-            setCurrentStep(1);
-            setIsPlaying(true);
-          } else {
-            setCurrentStep(store.length);
-            setIsPlaying(false);
-          }
-        },
-        onCancelled: () => {
+    const store = new SimulationHistoryStore(activeGraph.n);
+    historyStoreRef.current = store;
+    setHistoryVersion((v) => v + 1);
+
+    workerClientRef.current.startRun({
+      algorithmId,
+      graph: activeGraph,
+      params: { ...effectiveParams, fastMode },
+      limits: LIMITS,
+      onChunk: (events, truncated) => {
+        if (store.appendEvents(events) > 0) {
+          setHistoryVersion((v) => v + 1);
+        }
+        if (truncated || store.truncated) setHistoryTruncated(true);
+      },
+      onDone: (finalRes, truncated) => {
+        setResult(finalRes);
+        setRunStatus(finalRes?.status || 'FOUND');
+        if (truncated || store.truncated) setHistoryTruncated(true);
+        if (!fastMode && store.length > 0) {
+          setCurrentStep(1);
+          setIsPlaying(true);
+        } else {
+          setCurrentStep(store.length);
           setIsPlaying(false);
-          setRunStatus('CANCELLED');
-        },
-        onError: (msg) => {
-          setIsPlaying(false);
-          setRunStatus('ERROR');
-          setResult({
-            status: 'ERROR',
-            summaryKey: 'step.done',
-            summaryParams: { detail: msg },
-          });
-        },
-      });
-    },
-    [algorithmId, graph, params]
-  );
+        }
+      },
+      onCancelled: () => {
+        setIsPlaying(false);
+        setRunStatus('CANCELLED');
+      },
+      onError: (msg) => {
+        setIsPlaying(false);
+        setRunStatus('ERROR');
+        setResult({
+          status: 'ERROR',
+          summaryKey: 'step.done',
+          summaryParams: { detail: msg },
+        });
+      },
+    });
+  };
 
   const handleCancelRun = () => {
     workerClientRef.current?.cancelHard();
@@ -426,7 +519,7 @@ export default function App() {
     const onKeyDown = (e) => {
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (document.querySelector('[role="dialog"]')) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       if (totalSteps === 0) return;
 
       if (e.code === 'Space') {
@@ -501,18 +594,42 @@ export default function App() {
   return (
     <div className={`app-shell ${reduceMotion ? 'reduce-motion' : ''}`}>
       <header className="app-header">
-        <h1>{VI.appTitle}</h1>
+        <div className="header-brand">
+          <span className="header-logo" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="6" cy="6" r="3" />
+              <circle cx="18" cy="6" r="3" />
+              <circle cx="12" cy="18" r="3" />
+              <line x1="8.7" y1="7.5" x2="10.7" y2="15.3" />
+              <line x1="15.3" y1="7.5" x2="13.3" y2="15.3" />
+              <line x1="9" y1="6" x2="15" y2="6" />
+            </svg>
+          </span>
+          <div className="header-brand-text">
+            <h1>{VI.appTitle}</h1>
+            <span className="header-tag">Interactive &amp; Server Engine</span>
+          </div>
+        </div>
         <div className="header-actions">
           {user ? (
             <>
               <span className="header-badge" title={user.email}>
+                <span className="status-dot" aria-hidden="true" />
                 {user.name}
               </span>
               <button
                 type="button"
                 className="header-btn"
-                onClick={() => setLargeJobOpen(true)}
+                onClick={() => {
+                  setLargeSavedGraph(null);
+                  setLargeJobOpen(true);
+                }}
               >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="17 8 12 3 7 8" />
+                  <line x1="12" y1="3" x2="12" y2="15" />
+                </svg>
                 File lớn
               </button>
               <button
@@ -520,6 +637,9 @@ export default function App() {
                 className="header-btn"
                 onClick={() => setSavedDrawerOpen(true)}
               >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" />
+                </svg>
                 Đồ thị đã lưu
               </button>
               <button
@@ -527,15 +647,25 @@ export default function App() {
                 className="header-btn"
                 onClick={() => setHistoryDrawerOpen(true)}
               >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="10" />
+                  <polyline points="12 6 12 12 16 14" />
+                </svg>
                 Lịch sử chạy
               </button>
               <button type="button" className="header-btn" onClick={handleLogout}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                  <polyline points="16 17 21 12 16 7" />
+                  <line x1="21" y1="12" x2="9" y2="12" />
+                </svg>
                 Đăng xuất
               </button>
             </>
           ) : (
             <>
               <span className="header-badge">
+                <span className={`status-dot ${backendOffline ? 'is-offline' : 'is-guest'}`} aria-hidden="true" />
                 {backendOffline ? 'Khách (Offline)' : 'Chế độ Khách'}
               </span>
               <button
@@ -546,6 +676,11 @@ export default function App() {
                   setAuthModalOpen(true);
                 }}
               >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+                  <polyline points="10 17 15 12 10 7" />
+                  <line x1="15" y1="12" x2="3" y2="12" />
+                </svg>
                 Đăng nhập
               </button>
             </>
@@ -597,10 +732,14 @@ export default function App() {
           onWeightedChange={handleWeightedChange}
           parseError={parseError}
           graph={graph}
+          displayLabels={graph?.displayLabels ?? null}
           onUseExample={handleUseExample}
           onOpenGenerator={() => setGeneratorOpen(true)}
-          onOpenCompare={() => setCompareOpen(true)}
-          onOpenLargeUpload={() => setLargeJobOpen(true)}
+          onOpenCompare={handleOpenCompare}
+          onOpenLargeUpload={() => {
+            setLargeSavedGraph(null);
+            setLargeJobOpen(true);
+          }}
           onApplyInput={() => {
             applyParsedGraph(rawInput, directed, weighted);
           }}
@@ -679,6 +818,7 @@ export default function App() {
         <ResultPanel
           className={mobileTab !== 'result' ? 'mobile-hidden' : ''}
           status={runStatus}
+          graph={graph}
           result={result}
           simState={simState}
           isSimulating={runStatus === 'RUNNING' || isPlaying}
@@ -700,29 +840,40 @@ export default function App() {
         }}
       />
 
-      <SavedGraphsDrawer
-        isOpen={savedDrawerOpen}
-        onClose={() => setSavedDrawerOpen(false)}
-        onLoadGraph={handleLoadSavedGraph}
-        onRunServerGraph={(saved) => {
-          setLargeSavedGraph(saved);
-          setSavedDrawerOpen(false);
-          setLargeJobOpen(true);
-        }}
-      />
+      {user && (
+        <>
+          <SavedGraphsDrawer
+            key={user.id}
+            isOpen={savedDrawerOpen}
+            onClose={() => setSavedDrawerOpen(false)}
+            onLoadGraph={handleLoadSavedGraph}
+            onDeleteGraph={(deletedId) => {
+              setActiveSavedGraph((prev) => (prev?.id === deletedId ? null : prev));
+              setLargeSavedGraph((prev) => (prev?.id === deletedId ? null : prev));
+            }}
+            onRunServerGraph={(saved) => {
+              setLargeSavedGraph(saved);
+              setSavedDrawerOpen(false);
+              setLargeJobOpen(true);
+            }}
+          />
 
-      <JobHistoryDrawer
-        isOpen={historyDrawerOpen}
-        onClose={() => setHistoryDrawerOpen(false)}
-        onPreviewSubgraph={handlePreviewSubgraph}
-      />
+          <JobHistoryDrawer
+            key={user.id}
+            isOpen={historyDrawerOpen}
+            onClose={() => setHistoryDrawerOpen(false)}
+            onPreviewSubgraph={handlePreviewSubgraph}
+          />
 
-      <LargeJobPanel
-        isOpen={largeJobOpen}
-        initialGraph={largeSavedGraph}
-        onClose={() => setLargeJobOpen(false)}
-        onPreviewSubgraph={handlePreviewSubgraph}
-      />
+          <LargeJobPanel
+            key={user.id}
+            isOpen={largeJobOpen}
+            initialGraph={largeSavedGraph}
+            onClose={() => setLargeJobOpen(false)}
+            onPreviewSubgraph={handlePreviewSubgraph}
+          />
+        </>
+      )}
 
       <GraphGeneratorModal
         isOpen={generatorOpen}

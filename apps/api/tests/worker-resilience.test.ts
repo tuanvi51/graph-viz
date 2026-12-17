@@ -405,4 +405,113 @@ describe('Worker Resilience (Timeout, Cancel, Health Responsiveness, Startup Rec
       await coalCtx.cleanup();
     }
   });
+
+  it('re-queues a coalesced waiter if the leader settles while its PENDING->RUNNING claim is in flight', async () => {
+    const raceCtx = createTestContext({
+      maxWorkers: 1,
+      timeoutOverridesMs: { hamilton: 10_000 },
+      limitsOverride: {
+        HAMILTON_MAX_MS: 30_000,
+        HAMILTON_MAX_STATES: 50_000_000,
+      },
+    });
+    await raceCtx.resetDb();
+
+    try {
+      const edges: string[] = [];
+      for (let i = 1; i <= 8; i++) {
+        for (let j = i + 1; j <= 8; j++) edges.push(`${i} ${j}`);
+      }
+      for (let i = 9; i <= 16; i++) {
+        for (let j = i + 1; j <= 16; j++) edges.push(`${i} ${j}`);
+      }
+      edges.push('8 9');
+      const raw16 = `16 ${edges.length}\n${edges.join('\n')}`;
+
+      const regA = await request(raceCtx.app).post('/api/v1/auth/register').send({
+        email: 'race-a@example.com',
+        password: 'password123',
+        name: 'Race A',
+      });
+      const regB = await request(raceCtx.app).post('/api/v1/auth/register').send({
+        email: 'race-b@example.com',
+        password: 'password123',
+        name: 'Race B',
+      });
+      const tokenA = regA.body.data.accessToken as string;
+      const tokenB = regB.body.data.accessToken as string;
+
+      const gA = await request(raceCtx.app)
+        .post('/api/v1/graphs')
+        .set('Authorization', `Bearer ${tokenA}`)
+        .send({ title: 'Race A', rawInput: raw16, directed: false, weighted: false });
+      const gB = await request(raceCtx.app)
+        .post('/api/v1/graphs')
+        .set('Authorization', `Bearer ${tokenB}`)
+        .send({ title: 'Race B', rawInput: raw16, directed: false, weighted: false });
+
+      const firstCompleted = Promise.withResolvers<void>();
+      let firstJobId: string | null = null;
+      let delayedSecondClaim = false;
+      const origUpdateMany = raceCtx.prisma.computationJob.updateMany.bind(raceCtx.prisma.computationJob);
+      const updateSpy = vi
+        .spyOn(raceCtx.prisma.computationJob, 'updateMany')
+        .mockImplementation(async (args: Parameters<typeof origUpdateMany>[0]) => {
+          const where = args?.where as { id?: unknown; status?: unknown } | undefined;
+          const data = args?.data as { status?: unknown } | undefined;
+          if (typeof where?.id === 'string' && where.status === 'PENDING' && data?.status === 'RUNNING') {
+            if (firstJobId === null) {
+              firstJobId = where.id;
+              const off = raceCtx.queue.subscribeJobEvents(firstJobId, (ev) => {
+                if (ev.status === 'COMPLETED') {
+                  off();
+                  setTimeout(() => firstCompleted.resolve(), 25);
+                }
+              });
+            } else if (!delayedSecondClaim) {
+              delayedSecondClaim = true;
+              await firstCompleted.promise;
+            }
+          }
+          return origUpdateMany(args);
+        });
+
+      try {
+        const [resA, resB] = await Promise.all([
+          request(raceCtx.app)
+            .post('/api/v1/jobs')
+            .set('Authorization', `Bearer ${tokenA}`)
+            .send({ graphId: gA.body.data.graph.id, algorithmId: 'hamilton', params: { source: 1 } }),
+          request(raceCtx.app)
+            .post('/api/v1/jobs')
+            .set('Authorization', `Bearer ${tokenB}`)
+            .send({ graphId: gB.body.data.graph.id, algorithmId: 'hamilton', params: { source: 1 } }),
+        ]);
+
+        expect(resA.status).toBe(202);
+        expect(resB.status).toBe(202);
+
+        const jobIdA = resA.body.data.job.id as string;
+        const jobIdB = resB.body.data.job.id as string;
+        const waiterToken = firstJobId === jobIdA ? tokenB : tokenA;
+        const waiterJobId = firstJobId === jobIdA ? jobIdB : jobIdA;
+
+        await firstCompleted.promise;
+        expect(delayedSecondClaim).toBe(true);
+
+        const finalWaiter = await waitForStatus(
+          raceCtx.app,
+          waiterToken,
+          waiterJobId,
+          (s) => s === 'COMPLETED',
+          3000
+        );
+        expect(finalWaiter.status).toBe('COMPLETED');
+      } finally {
+        updateSpy.mockRestore();
+      }
+    } finally {
+      await raceCtx.cleanup();
+    }
+  });
 });

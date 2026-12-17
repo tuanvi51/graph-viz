@@ -31,7 +31,8 @@ export const primAlgorithm = {
 
   *run(graph, params = {}, context = {}) {
     const n = graph.n;
-    const startSource = Number(params.source ?? 1);
+    const hasSource = params.source !== undefined && params.source !== null && params.source !== '';
+    const startSource = hasSource ? Number(params.source) : 1;
     const inTree = new Uint8Array(n + 1);
     const treeEdgeIds = [];
     const treeVertices = [];

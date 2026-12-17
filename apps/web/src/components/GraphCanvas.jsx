@@ -3,13 +3,23 @@ import { VI } from '../config/vi.js';
 import { GraphSvgController } from '../visual/svgController.js';
 
 const SWATCH_COLORS = {
-  default: '#64748b',
+  default: '#475569',
   active: '#ea580c',
   visited: '#0284c7',
   selected: '#16a34a',
   cycle: '#7c3aed',
   negative_cycle: '#dc2626',
   rejected: '#94a3b8',
+};
+
+const SWATCH_FILLS = {
+  default: '#ffffff',
+  active: '#ffedd5',
+  visited: '#e0f2fe',
+  selected: '#dcfce7',
+  cycle: '#ede9fe',
+  negative_cycle: '#fee2e2',
+  rejected: '#f1f5f9',
 };
 
 export default function GraphCanvas({
@@ -19,12 +29,10 @@ export default function GraphCanvas({
   layoutPending,
   onRelayout,
   semanticOverlay,
-
   isSimulating,
   isPresentation,
   onTogglePresentation,
   onPositionsChange,
-
   controllerRef,
   className = '',
 }) {
@@ -36,14 +44,12 @@ export default function GraphCanvas({
   const callbacksRef = useRef({ onPositionsChange });
   callbacksRef.current = { onPositionsChange };
 
-  // Khởi tạo controller 1 lần trên thẻ SVG và dọn dẹp triệt để khi unmount (tương thích React Strict Mode)
   useEffect(() => {
     const svgEl = svgRef.current;
     if (!svgEl) return undefined;
 
     const ctrl = new GraphSvgController(svgEl, {
       onPositionsChange: (pos) => callbacksRef.current.onPositionsChange?.(pos),
-
       onHover: (info) => setHoverInfo(info),
       onSelect: (sel) => setSelectedInfo(sel),
     });
@@ -56,19 +62,18 @@ export default function GraphCanvas({
     };
   }, [controllerRef]);
 
-  // Cập nhật đồ thị mới
   useEffect(() => {
     const ctrl = controllerRef?.current;
     if (!ctrl || !graph) return;
-    if(!layout)return;
+    if (!layout) return;
     ctrl.setGraph(graph, layout.positions, []);
     setHoverInfo(null);
     setSelectedInfo(null);
-    ctrl.routes=structuredClone(layout.edgeRoutes);
+    ctrl.routes = structuredClone(layout.edgeRoutes);
     ctrl._updateAllGeometry();
     ctrl.fitToView();
     ctrl.setSemanticState(semanticOverlay);
-  }, [controllerRef, graph, layout]); // chỉ re-build DOM & fit khi graph đổi
+  }, [controllerRef, graph, layout]);
 
   useEffect(() => {
     const ctrl = controllerRef?.current;
@@ -79,7 +84,7 @@ export default function GraphCanvas({
   useEffect(() => {
     const ctrl = controllerRef?.current;
     if (!ctrl) return;
-    ctrl.dragDisabled=layoutPending;
+    ctrl.dragDisabled = layoutPending;
   }, [controllerRef, layoutPending]);
 
   useEffect(() => {
@@ -110,76 +115,141 @@ export default function GraphCanvas({
     observer.observe(svg);
     return () => observer.disconnect();
   }, [controllerRef]);
-  useEffect(()=>{controllerRef?.current?.fitToView();},[isPresentation]);
+
+  useEffect(() => {
+    controllerRef?.current?.fitToView();
+  }, [isPresentation]);
+
   const activeTip = hoverInfo || selectedInfo;
 
   return (
     <div className={`panel-card canvas-wrapper ${className}`}>
       <div className="canvas-toolbar">
-        <button type="button" disabled={layoutPending} onClick={onRelayout}>{layoutPending ? "Đang sắp xếp…" : "Sắp xếp lại"}</button>
-        <button type="button" onClick={() => controllerRef?.current?.zoomBy(1.2)} title="Phóng to">
-          +
-        </button>
-        <button type="button" onClick={() => controllerRef?.current?.zoomBy(1 / 1.2)} title="Thu nhỏ">
-          −
-        </button>
-        <button type="button" onClick={() => controllerRef?.current?.fitToView()} title="Vừa khung nhìn">
-          Vừa khung
-        </button>
-        <button
-          type="button"
-          className={showLegend ? 'active-pill' : ''}
-          onClick={() => setShowLegend((s) => !s)}
-        >
-          Chú giải
-        </button>
-        <button
-          type="button"
-          className={isPresentation ? 'active-pill' : ''}
-          onClick={onTogglePresentation}
-        >
-          {isPresentation ? 'Thoát trình chiếu' : 'Trình chiếu'}
-        </button>
+        <div className="toolbar-dock">
+          <button type="button" disabled={layoutPending} onClick={onRelayout} title="Tự động dàn lại bố cục đồ thị">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <polyline points="23 4 23 10 17 10" />
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+            </svg>
+            {layoutPending ? 'Đang sắp xếp…' : 'Sắp xếp lại'}
+          </button>
+          <span className="toolbar-divider" aria-hidden="true" />
+          <button type="button" onClick={() => controllerRef?.current?.zoomBy(1.2)} title="Phóng to" aria-label="Phóng to">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+              <line x1="12" y1="5" x2="12" y2="19" />
+              <line x1="5" y1="12" x2="19" y2="12" />
+            </svg>
+          </button>
+          <button type="button" onClick={() => controllerRef?.current?.zoomBy(1 / 1.2)} title="Thu nhỏ" aria-label="Thu nhỏ">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+              <line x1="5" y1="12" x2="19" y2="12" />
+            </svg>
+          </button>
+          <button type="button" onClick={() => controllerRef?.current?.fitToView()} title="Căn vừa khung nhìn">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
+            </svg>
+            Vừa khung
+          </button>
+        </div>
+
+        <div className="toolbar-dock">
+          <button
+            type="button"
+            className={showLegend ? 'active-pill' : ''}
+            aria-pressed={showLegend}
+            onClick={() => setShowLegend((s) => !s)}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" />
+              <line x1="12" y1="16" x2="12" y2="12" />
+              <line x1="12" y1="8" x2="12.01" y2="8" />
+            </svg>
+            Chú giải
+          </button>
+          <button
+            type="button"
+            className={isPresentation ? 'active-pill' : ''}
+            aria-pressed={isPresentation}
+            onClick={onTogglePresentation}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
+              <line x1="8" y1="21" x2="16" y2="21" />
+              <line x1="12" y1="17" x2="12" y2="21" />
+            </svg>
+            {isPresentation ? 'Thoát trình chiếu' : 'Trình chiếu'}
+          </button>
+        </div>
       </div>
 
       {showLegend && (
-        <div className="legend-popover" role="dialog" aria-label="Chú giải màu sắc đồ thị">
-          <strong>Chú giải trạng thái</strong>
+        <aside className="legend-popover" aria-label="Chú giải màu sắc đồ thị">
+          <div className="legend-title">
+            <span>Chú giải trạng thái</span>
+            <button
+              type="button"
+              className="icon-btn"
+              style={{ width: 24, height: 24 }}
+              onClick={() => setShowLegend(false)}
+              aria-label="Đóng chú giải"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+          </div>
           {VI.semanticLegend.map((item) => (
             <div className="legend-item" key={item.key}>
               <span
                 className="legend-swatch"
-                style={{ background: SWATCH_COLORS[item.key] || '#64748b' }}
+                style={{
+                  color: SWATCH_COLORS[item.key] || '#475569',
+                  background: SWATCH_FILLS[item.key] || '#ffffff',
+                }}
               />
               <span>{item.label}</span>
             </div>
           ))}
-          <div className="muted-note" style={{ marginTop: 8 }}>
-            Kéo đỉnh để chỉnh vị trí. Kéo nền để di chuyển khung nhìn.
+          <div className="muted-note" style={{ marginTop: 10 }}>
+            Kéo đỉnh để ghim/chỉnh vị trí. Kéo nền hoặc cuộn chuột để di chuyển &amp; thu phóng.
           </div>
-        </div>
+        </aside>
       )}
 
       <svg ref={svgRef} className="graph-svg" aria-label="Khung vẽ đồ thị tương tác" />
 
       <div className="canvas-hud">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="6" cy="6" r="3" />
+          <circle cx="18" cy="6" r="3" />
+          <circle cx="12" cy="18" r="3" />
+          <line x1="8.5" y1="7.5" x2="10.8" y2="15.4" />
+          <line x1="15.5" y1="7.5" x2="13.2" y2="15.4" />
+        </svg>
         {activeTip?.type === 'node' ? (
           <span>
-            Đỉnh <strong>{graph?.displayLabels?.[activeTip.id] ?? activeTip.id}</strong>{' '}
-
+            Đỉnh <strong>{graph?.displayLabels?.[activeTip.id] ?? activeTip.id}</strong>
           </span>
         ) : activeTip?.type === 'edge' && activeTip.edge ? (
           <span>
-            Cạnh {graph?.displayLabels?.[activeTip.edge.u] ?? activeTip.edge.u}{' '}
-            {graph?.directed ? '→' : '—'} {graph?.displayLabels?.[activeTip.edge.v] ?? activeTip.edge.v}
+            Cạnh <strong>{graph?.displayLabels?.[activeTip.edge.u] ?? activeTip.edge.u}</strong>{' '}
+            {graph?.directed ? '→' : '—'}{' '}
+            <strong>{graph?.displayLabels?.[activeTip.edge.v] ?? activeTip.edge.v}</strong>
             {graph?.weighted ? ` • trọng số: ${activeTip.edge.weightLabel}` : ''}
             {activeTip.edge.sourceLine ? ` (dòng ${activeTip.edge.sourceLine})` : ''}
           </span>
         ) : (
           <span>
-            {graph
-              ? `${graph.n} đỉnh • ${graph.edges.length} cạnh (${graph.directed ? 'Có hướng' : 'Vô hướng'}, ${graph.weighted ? 'Có trọng số' : 'Không trọng số'})`
-              : 'Chưa có đồ thị'}
+            {graph ? (
+              <>
+                <strong>{graph.n}</strong> đỉnh • <strong>{graph.edges.length}</strong> cạnh ({graph.directed ? 'Có hướng' : 'Vô hướng'},{' '}
+                {graph.weighted ? 'Có trọng số' : 'Không trọng số'})
+              </>
+            ) : (
+              'Chưa có đồ thị'
+            )}
           </span>
         )}
       </div>
