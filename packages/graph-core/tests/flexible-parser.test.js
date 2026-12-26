@@ -53,6 +53,7 @@ describe('Flexible Graph Input Parser (Client & Server Unified Reader)', () => {
     expect(withHeader.graph.n).toBe(4);
     expect(withHeader.graph.edges).toHaveLength(1);
     expect(withHeader.hasCustomLabels).toBe(false);
+    expect(withHeader.graph.normalizationReport.headerFallbackLine).toBeUndefined();
 
     const freeform = parseFlexibleGraphInput('3 1\n1 2\n2 3', {
       directed: false,
@@ -69,6 +70,22 @@ describe('Flexible Graph Input Parser (Client & Server Unified Reader)', () => {
     });
     expect(outOfRangeHeader.ok).toBe(false);
     expect(outOfRangeHeader.error.line).toBe(2);
+  });
+
+  it('flags suspicious numeric headers only when falling back to an edge list', () => {
+    const missingEdge = parseFlexibleGraphInput('# comment\n\n4 2\n1 2');
+    expect(missingEdge.graph.normalizationReport.headerFallbackLine).toBe(3);
+    expect(missingEdge.graph.edges).toHaveLength(2);
+
+    for (const text of ['0 0', '3 1\n1 5']) {
+      const fallback = parseFlexibleGraphInput(text);
+      expect(fallback.usedHeaderFormat).toBe(false);
+      expect(fallback.graph.normalizationReport.headerFallbackLine).toBe(1);
+    }
+
+    for (const text of ['A B\nB C', '4,2\n1,2', '2 4 1\n1 2 1', '4 0']) {
+      expect(parseFlexibleGraphInput(text).graph.normalizationReport.headerFallbackLine).toBeUndefined();
+    }
   });
 
   it('tolerates 3-column weighted lines when weighted=false (ignoring negative weights for Dijkstra) and defaults 2-column lines to weight 1 when weighted=true', () => {

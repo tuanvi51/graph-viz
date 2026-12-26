@@ -72,6 +72,7 @@ export interface ParsedGraph {
     defaultedWeightCount?: number;
     ignoredWeightCount?: number;
     usedHeaderFormat?: boolean;
+    headerFallbackLine?: number;
   };
   displayLabels?: Record<number, string>;
 }

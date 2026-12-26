@@ -44,6 +44,9 @@ export default function ControlPanel({
   );
   const needsTarget = ['bfs', 'dfs', 'dijkstra', 'bellman_ford', 'auto_sp'].includes(algorithmId);
   const showDfsMode = algorithmId === 'dfs';
+  const targetRequired = showDfsMode && params.dfsMode === 'path';
+  const targetLabel = targetRequired ? 'Đỉnh đích (t, bắt buộc)' : 'Đỉnh đích (t, tùy chọn)';
+  const targetPlaceholder = targetRequired ? 'Chọn đỉnh đích' : 'Trống = duyệt';
 
   const isLargeMode = Boolean(largeGraph);
   const isConfigLocked = Boolean(largeGraph && !largeGraph.hasLocalFile);
@@ -278,6 +281,13 @@ export default function ControlPanel({
           </div>
         )}
 
+        {!isLargeMode && !layoutPending && !isDirty && !parseError && report?.headerFallbackLine != null && (
+          <div className="alert-box alert-warn" role="status">
+            Dòng {report.headerFallbackLine} được đọc như một cạnh. Nếu đó là tiêu đề <code>n m</code>,
+            hãy kiểm tra số đỉnh, số dòng cạnh và chỉ số các đỉnh. Dùng CSV nếu muốn ghi rõ danh sách cạnh.
+          </div>
+        )}
+
         {normalizationText && (
           <div className="alert-box alert-info" role="status">
             {normalizationText}
@@ -425,19 +435,21 @@ export default function ControlPanel({
                 )}
               </label>
             )}
-            {needsTarget && !(showDfsMode && params.dfsMode !== 'path') && (
+            {needsTarget && (!showDfsMode || targetRequired) && (
               <label className="field-label">
-                Đỉnh đích (t, tùy chọn)
+                {targetLabel}
                 {isLargeMode ? (
                   <input
                     type="text"
-                    placeholder="Trống = duyệt"
+                    required={targetRequired}
+                    placeholder={targetRequired ? 'Nhập đỉnh đích' : targetPlaceholder}
                     value={params.target ?? ''}
                     onChange={(e) => onParamsChange({ ...params, target: e.target.value })}
                   />
                 ) : hasDisplayLabels ? (
                   <select
-                    aria-label="Đỉnh đích (t, tùy chọn)"
+                    aria-label={targetLabel}
+                    required={targetRequired}
                     value={
                       params.target === undefined || params.target === null || params.target === ''
                         ? ''
@@ -450,7 +462,7 @@ export default function ControlPanel({
                       })
                     }
                   >
-                    <option value="">Trống = duyệt</option>
+                    <option value="">{targetPlaceholder}</option>
                     {vertexIds.map((id) => (
                       <option key={id} value={String(id)}>
                         {formatVertexLabel(id, activeLabels)}
@@ -462,7 +474,8 @@ export default function ControlPanel({
                     type="number"
                     min={1}
                     max={graph?.n || 200}
-                    placeholder="Trống = duyệt"
+                    required={targetRequired}
+                    placeholder={targetRequired ? 'Nhập đỉnh đích' : targetPlaceholder}
                     value={params.target ?? ''}
                     onChange={(e) => onParamsChange({ ...params, target: e.target.value })}
                   />

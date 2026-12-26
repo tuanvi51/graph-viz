@@ -214,6 +214,8 @@ export function formatMessage(key, params = {}) {
       return 'Chu trình Hamilton trên đồ thị vô hướng yêu cầu ít nhất 3 đỉnh.';
     case 'err.hamilton_small_directed':
       return 'Chu trình Hamilton trên đồ thị có hướng yêu cầu ít nhất 2 đỉnh (có hai cung ngược chiều).';
+    case 'err.dfs_target_required':
+      return 'Chế độ tìm đường DFS yêu cầu đỉnh đích.';
     case 'err.invalid_vertex':
       return `Tham số đỉnh không hợp lệ (cần từ 1 đến ${p.n}).`;
     case 'err.empty_graph':

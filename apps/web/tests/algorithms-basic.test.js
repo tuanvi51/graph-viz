@@ -63,4 +63,20 @@ describe('BFS & DFS algorithms', () => {
     expect(runSync(bfsAlgorithm, g, { source: 2, target: 2 }).result.hops).toBe(0);
     expect(runSync(dfsAlgorithm, g, { dfsMode: 'path', source: 2, target: 2 }).result.hops).toBe(0);
   });
+
+  it('requires a destination only in DFS path mode', () => {
+    const graph = parseGraphInput('3 2\n1 2\n2 3').graph;
+    for (const target of [undefined, null, '', '  ']) {
+      const params = { dfsMode: 'path', source: 1, target };
+      expect(dfsAlgorithm.validate(graph, params)).toMatchObject({
+        ok: false,
+        reasonKey: 'err.dfs_target_required',
+      });
+      expect(runSync(dfsAlgorithm, graph, params).result.status).toBe('NOT_APPLICABLE');
+    }
+    expect(runSync(dfsAlgorithm, graph, { dfsMode: 'path', source: 1, target: 3 }).result.pathVertices)
+      .toEqual([1, 2, 3]);
+    expect(runSync(dfsAlgorithm, graph, { dfsMode: 'traversal', source: 1 }).result.order)
+      .toEqual([1, 2, 3]);
+  });
 });

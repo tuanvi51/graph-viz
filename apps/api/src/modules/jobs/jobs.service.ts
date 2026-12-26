@@ -212,6 +212,18 @@ export class JobsService {
       throw new AppError(403, ERROR_CODES.FORBIDDEN, 'Bạn không có quyền chạy thuật toán trên đồ thị này');
     }
 
+    if (
+      input.algorithmId === 'dfs' &&
+      input.params?.dfsMode === 'path' &&
+      input.params.target === undefined
+    ) {
+      throw new AppError(
+        400,
+        ERROR_CODES.ALGORITHM_NOT_APPLICABLE,
+        'Chế độ tìm đường DFS yêu cầu đỉnh đích.'
+      );
+    }
+
     const blob = userGraph.graphBlob;
     const graphLabelMap = await this.loadLabelMap(userGraph.labelMapStorageKey);
     const source = this.resolveVertexRef(

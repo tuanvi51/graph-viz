@@ -55,6 +55,37 @@ describe('Jobs API (Execution, History, Download & Expiry)', () => {
     return { token, graph: saved.body.data.graph };
   }
 
+  it('rejects DFS path requests without a destination before creating a job', async () => {
+    const { token, graph } = await registerAndSaveGraph('dfs-path@example.com', {
+      title: 'DFS Path',
+      rawInput: '3 2\n1 2\n2 3',
+      directed: true,
+      weighted: false,
+    });
+    const submit = (params: { dfsMode: string; source: number; target?: number | string | null }) =>
+      request(ctx.app)
+        .post('/api/v1/jobs')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ graphId: graph.id, algorithmId: 'dfs', params });
+
+    for (const target of [undefined, null, '']) {
+      const rejected = await submit({ dfsMode: 'path', source: 1, target });
+      expect(rejected.status).toBe(400);
+      expect(rejected.body.error).toMatchObject({ code: 'ALGORITHM_NOT_APPLICABLE' });
+    }
+    expect(await ctx.prisma.computationJob.count()).toBe(0);
+
+    for (const [params, summaryKey] of [
+      [{ dfsMode: 'path', source: 1, target: 3 }, 'dfs.summary_path'],
+      [{ dfsMode: 'traversal', source: 1 }, 'dfs.summary_traversal'],
+    ] as const) {
+      const accepted = await submit(params);
+      expect(accepted.status).toBe(202);
+      const completed = await waitForJobTerminal(ctx.app, token, accepted.body.data.job.id);
+      expect(completed).toMatchObject({ status: 'COMPLETED', summaryJson: { summaryKey } });
+    }
+  });
+
   it('runs a job in worker_threads, resolves auto_sp, lists history, and downloads JSON without dynamic edgeIds', async () => {
     const { token, graph } = await registerAndSaveGraph('runner@example.com', {
       title: 'Negative Edge Shortest Path',

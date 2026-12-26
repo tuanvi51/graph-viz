@@ -63,6 +63,7 @@ export const openApiSpec = {
     '/jobs': {
       post: {
         summary: 'Chạy thuật toán (hỗ trợ Idempotency-Key, Cache Hit trả 200, Cache Miss trả 202)',
+        description: 'Với thuật toán DFS ở chế độ path, params.target là bắt buộc.',
         security: [{ bearerAuth: [] }],
         responses: { '200': { description: 'Cache Hit' }, '202': { description: 'Accepted' }, '409': { description: 'Idempotency conflict' } },
       },

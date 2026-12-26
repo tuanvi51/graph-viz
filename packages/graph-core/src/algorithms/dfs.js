@@ -12,8 +12,11 @@ export const dfsAlgorithm = {
       return { ok: false, reasonKey: 'err.empty_graph' };
     }
     const hasSource = params.source !== undefined && params.source !== null && params.source !== '';
-    const hasTarget = params.target !== undefined && params.target !== null && params.target !== '';
+    const hasTarget = String(params.target ?? '').trim() !== '';
     const mode = params.dfsMode || (hasTarget ? 'path' : 'cycle');
+    if (mode === 'path' && !hasTarget) {
+      return { ok: false, reasonKey: 'err.dfs_target_required' };
+    }
     if (mode !== 'cycle') {
       const source = hasSource ? Number(params.source) : 1;
       if (!Number.isInteger(source) || source < 1 || source > graph.n) {
@@ -32,12 +35,21 @@ export const dfsAlgorithm = {
   *run(graph, params = {}, context = {}) {
     const n = graph.n;
     const hasSource = params.source !== undefined && params.source !== null && params.source !== '';
-    const hasTarget = params.target !== undefined && params.target !== null && params.target !== '';
+    const hasTarget = String(params.target ?? '').trim() !== '';
     const mode = params.dfsMode || (hasTarget ? 'path' : 'cycle');
     const source = hasSource ? Number(params.source) : 1;
     const target = hasTarget ? Number(params.target) : null;
 
-    if (mode === 'path' && hasTarget && source === target) {
+    if (mode === 'path' && !hasTarget) {
+      return {
+        status: 'NOT_APPLICABLE',
+        algorithmId: 'dfs',
+        summaryKey: 'err.dfs_target_required',
+        complexity: dfsAlgorithm.complexity,
+      };
+    }
+
+    if (mode === 'path' && source === target) {
       return {
         status: 'FOUND',
         algorithmId: 'dfs',
@@ -155,7 +167,7 @@ export const dfsAlgorithm = {
             };
           }
 
-          if (mode === 'path' && hasTarget && v === target) {
+          if (mode === 'path' && v === target) {
             const pathVertices = [];
             const pathEdgeIds = [];
             let cur = target;
@@ -255,7 +267,7 @@ export const dfsAlgorithm = {
       }
     }
 
-    if (mode === 'path' && hasTarget) {
+    if (mode === 'path') {
       return {
         status: 'UNREACHABLE',
         algorithmId: 'dfs',

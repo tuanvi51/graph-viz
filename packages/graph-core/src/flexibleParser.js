@@ -579,10 +579,15 @@ export function parseFlexibleGraphInput(rawText, options = {}) {
   const firstLine = meaningfulLines[0];
   const firstTokens = firstLine.text.split(/\s+/);
   const restLines = meaningfulLines.slice(1);
+  let headerFallbackLine;
 
   if (firstTokens.length === 2) {
     const pn = parseStrictInt(firstTokens[0]);
     const pm = parseStrictInt(firstTokens[1]);
+
+    if (pn.ok && pm.ok && pn.value >= 0 && pm.value >= 0) {
+      headerFallbackLine = firstLine.sourceLine;
+    }
 
     if (pn.ok && pm.ok && pn.value >= 1 && pm.value >= 0 && restLines.length === pm.value) {
       const allRestAre3ColPositiveIntEdges =
@@ -755,7 +760,7 @@ export function parseFlexibleGraphInput(rawText, options = {}) {
     });
   }
 
-  return mapLabeledRawEdges({
+  const parsed = mapLabeledRawEdges({
     rawLabeledEdges,
     explicitVertices: null,
     effDirected,
@@ -768,4 +773,8 @@ export function parseFlexibleGraphInput(rawText, options = {}) {
     defaultedWeightCount,
     ignoredWeightCount,
   });
+  if (parsed.ok && headerFallbackLine !== undefined) {
+    parsed.graph.normalizationReport.headerFallbackLine = headerFallbackLine;
+  }
+  return parsed;
 }
