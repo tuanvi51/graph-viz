@@ -102,6 +102,35 @@ describe('Worker Resilience (Timeout, Cancel, Health Responsiveness, Startup Rec
     };
   }
 
+  it('retries a pending job after a temporary cache storage failure without a new submission', async () => {
+    const waiting = await setupUserAndGraphs('waiting-cache@example.com');
+    const producer = await setupUserAndGraphs('producing-cache@example.com');
+    const submitBfs = ({ token, fastGraphId }: typeof waiting) => request(ctx.app)
+      .post('/api/v1/jobs').set('Authorization', `Bearer ${token}`)
+      .send({ graphId: fastGraphId, algorithmId: 'bfs', params: { source: 1 } });
+
+    const enqueue = vi.spyOn(ctx.queue, 'enqueue').mockImplementationOnce(() => {});
+    const pending = await submitBfs(waiting).expect(202);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    enqueue.mockRestore();
+    const initial = await submitBfs(producer).expect(202);
+    const completed = await waitForStatus(ctx.app, producer.token, initial.body.data.job.id,
+      (status) => status === 'COMPLETED');
+    expect(completed.cacheHit).toBe(false);
+
+    const exists = vi.spyOn(ctx.storage, 'exists').mockRejectedValueOnce(new Error('Storage temporarily unavailable'));
+    try {
+      const jobId = pending.body.data.job.id;
+      ctx.queue.enqueue(jobId);
+      await vi.waitFor(() => expect(exists).toHaveBeenCalledTimes(1));
+      expect((await ctx.prisma.computationJob.findUniqueOrThrow({ where: { id: jobId } })).status).toBe('PENDING');
+      const reused = await waitForStatus(ctx.app, waiting.token, jobId, (status) => status === 'COMPLETED');
+      expect(reused.cacheHit).toBe(true);
+    } finally {
+      exists.mockRestore();
+    }
+  });
+
   it('releases a claimed job when remote input loading fails before worker startup', async () => {
     const { token, fastGraphId } = await setupUserAndGraphs('read-failure@example.com');
     Object.defineProperty(ctx.storage, 'resolveLocalPath', { value: undefined, configurable: true });
@@ -453,6 +482,7 @@ describe('Worker Resilience (Timeout, Cancel, Health Responsiveness, Startup Rec
       const firstCompleted = Promise.withResolvers<void>();
       let firstJobId: string | null = null;
       let delayedSecondClaim = false;
+      const writeResultSpy = vi.spyOn(raceCtx.storage, 'putText');
       const origUpdateMany = raceCtx.prisma.computationJob.updateMany.bind(raceCtx.prisma.computationJob);
       const updateSpy = vi
         .spyOn(raceCtx.prisma.computationJob, 'updateMany')
@@ -507,8 +537,16 @@ describe('Worker Resilience (Timeout, Cancel, Health Responsiveness, Startup Rec
           3000
         );
         expect(finalWaiter.status).toBe('COMPLETED');
+        expect(finalWaiter.cacheHit).toBe(true);
+        const jobs = await raceCtx.prisma.computationJob.findMany({
+          where: { id: { in: [jobIdA, jobIdB] } },
+        });
+        expect(jobs[0].outputStorageKey).toBeTruthy();
+        expect(jobs[0].outputStorageKey).toBe(jobs[1].outputStorageKey);
+        expect(writeResultSpy.mock.calls.filter(([key]) => key.startsWith('jobs/'))).toHaveLength(1);
       } finally {
         updateSpy.mockRestore();
+        writeResultSpy.mockRestore();
       }
     } finally {
       await raceCtx.cleanup();

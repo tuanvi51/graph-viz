@@ -304,7 +304,7 @@ export default function JobHistoryDrawer({ isOpen, onClose, onPreviewSubgraph })
                         </>
                       )}
                       {job.status === 'COMPLETED' && !job.artifactAvailable && (
-                        <span className="muted-note">File hết hạn</span>
+                        <span className="muted-note">File kết quả không còn khả dụng</span>
                       )}
                     </div>
                   </div>

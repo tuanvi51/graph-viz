@@ -209,8 +209,15 @@ describe('Mốc 1D: Canonical Cache, auto_sp Equivalence, Atomic Idempotency & A
     expect(jobA2.body.data.job.cacheHit).toBe(true);
 
     // Bumping algoVersion in a new app instance forces recompute (cache miss)
-    const v2Ctx = createTestContext({ algoVersions: { dijkstra: 2 } });
+    const oldCache = await ctx.prisma.computationCache.findUniqueOrThrow({
+      where: { id: jobA2.body.data.job.cacheId },
+    });
+    const graphBlob = await ctx.prisma.graphBlob.findUniqueOrThrow({ where: { id: oldCache.graphBlobId } });
+    const v2Ctx = createTestContext({ algoVersions: { dijkstra: oldCache.algoVersion + 1 } });
     try {
+      for (const key of [graphBlob.storageKey, oldCache.outputStorageKey!]) {
+        await v2Ctx.storage.putText(key, await ctx.storage.getText(key));
+      }
       const jobV2 = await request(v2Ctx.app)
         .post('/api/v1/jobs')
         .set('Authorization', `Bearer ${tokenA}`)
@@ -222,7 +229,7 @@ describe('Mốc 1D: Canonical Cache, auto_sp Equivalence, Atomic Idempotency & A
         });
       expect(jobV2.status).toBe(202);
       expect(jobV2.body.data.job.cacheHit).toBe(false);
-      await waitForCompleted(v2Ctx.app, tokenA, jobV2.body.data.job.id);
+      expect((await waitForCompleted(v2Ctx.app, tokenA, jobV2.body.data.job.id)).status).toBe('COMPLETED');
     } finally {
       await v2Ctx.cleanup();
     }

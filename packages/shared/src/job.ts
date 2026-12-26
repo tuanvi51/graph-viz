@@ -40,13 +40,8 @@ function vertexRefSchema(max: number) {
     },
     z.union([
       z.number().int().min(1).max(max),
-      z
-        .string()
-        .min(1)
-        .max(128)
-        .refine((s) => !/^-\d+$/.test(s) && !/^-?\d+\.\d+$/.test(s), {
-          message: 'Đỉnh không hợp lệ',
-        }),
+      // The graph's label map determines which strings name a vertex.
+      z.string().min(1),
     ])
   );
 }

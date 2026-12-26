@@ -178,12 +178,15 @@ export default function SavedGraphsDrawer({
                     <div className="muted-note" style={{ fontSize: '0.75rem' }}>
                       {new Date(item.createdAt).toLocaleString('vi-VN')}
                     </div>
+                    {item.inputAvailable === false && (
+                      <div className="muted-note">Thiếu tệp đồ thị. Tải lại tệp gốc để khôi phục.</div>
+                    )}
                   </div>
                   <div className="saved-item-actions">
                     <button
                       type="button"
                       className="btn-sm primary"
-                      disabled={openingId === item.id || deletingId === item.id}
+                      disabled={openingId === item.id || deletingId === item.id || item.inputAvailable === false}
                       onClick={() => handleOpen(item.id)}
                     >
                       {openingId === item.id ? 'Đang mở...' : 'Mở đồ thị'}

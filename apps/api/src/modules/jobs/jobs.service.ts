@@ -29,10 +29,11 @@ function sanitizeDownloadFilename(name: string): string {
   return name.replace(/[^A-Za-z0-9._-]/g, '_');
 }
 
-function isArtifactAvailable(job: ComputationJobWithRelations): boolean {
-  if (!job.outputStorageKey) return false;
-  if (job.artifactExpiresAt && job.artifactExpiresAt <= new Date()) return false;
-  return true;
+function artifactKeyWithinRetention(job: ComputationJobWithRelations): string | null {
+  if (job.status !== 'COMPLETED' || (job.artifactExpiresAt && job.artifactExpiresAt <= new Date())) {
+    return null;
+  }
+  return job.outputStorageKey;
 }
 
 export function toJobDto(job: ComputationJobWithRelations): JobDto {
@@ -50,7 +51,7 @@ export function toJobDto(job: ComputationJobWithRelations): JobDto {
     cacheId: job.cacheId,
     summaryJson: (job.summaryJson as JobSummaryJson | null) ?? null,
     previewSubgraph: (job.previewSubgraphJson as PreviewSubgraphDto | null) ?? null,
-    artifactAvailable: isArtifactAvailable(job),
+    artifactAvailable: artifactKeyWithinRetention(job) !== null,
     artifactExpiresAt: job.artifactExpiresAt ? job.artifactExpiresAt.toISOString() : null,
     errorCode: job.errorCode,
     errorMessage: job.errorMessage,
@@ -72,6 +73,23 @@ export class JobsService {
     algoVersions?: Record<string, number>
   ) {
     this.algoVersions = algoVersions ?? { ...ALGO_VERSIONS };
+  }
+
+  private async availableArtifactKey(job: ComputationJobWithRelations): Promise<string | null> {
+    const key = artifactKeyWithinRetention(job);
+    return key && await this.storage.exists(key) ? key : null;
+  }
+
+  private async requireArtifactKey(job: ComputationJobWithRelations): Promise<string> {
+    const key = await this.availableArtifactKey(job);
+    if (key === null) {
+      throw new AppError(
+        410,
+        ERROR_CODES.ARTIFACT_EXPIRED,
+        'File kết quả không còn khả dụng. Vui lòng chạy lại tác vụ.'
+      );
+    }
+    return key;
   }
 
   private async loadLabelMap(labelMapStorageKey: string | null): Promise<Array<string | null> | null> {
@@ -487,6 +505,7 @@ export class JobsService {
             }
           : undefined,
         verifyArtifactExists: (storageKey) => this.storage.exists(storageKey),
+        verifyGraphInputExists: () => this.storage.exists(blob.storageKey),
         maxQueueDepth: this.queue.getStats().maxQueueDepth,
         isQueueFull: () => {
           if (this.queue.isQueueFull) {
@@ -514,12 +533,18 @@ export class JobsService {
 
     if (outcome.kind === 'IDEMPOTENT_REPLAY') {
       const body = outcome.responseBody as { job: JobDto };
+      let artifactAvailable = false;
+      if (body.job.artifactAvailable) {
+        const job = await this.repo.findJobById(body.job.id);
+        artifactAvailable = job !== null && (await this.availableArtifactKey(job)) !== null;
+      }
       return {
         statusCode: outcome.statusCode,
         body: {
           ...body,
           job: {
             ...body.job,
+            artifactAvailable,
             summaryJson: await this.applyLabelsToSummary(
               body.job.summaryJson,
               userGraph.labelMapStorageKey
@@ -572,6 +597,7 @@ export class JobsService {
 
   private async labeledDto(job: ComputationJobWithRelations): Promise<JobDto> {
     const dto = toJobDto(job);
+    dto.artifactAvailable = (await this.availableArtifactKey(job)) !== null;
     dto.summaryJson = await this.applyLabelsToSummary(dto.summaryJson, job.labelMapStorageKey);
     dto.previewSubgraph = await this.applyLabelsToPreview(
       dto.previewSubgraph,
@@ -627,15 +653,7 @@ export class JobsService {
         'Tác vụ chưa hoàn thành nên chưa có file kết quả'
       );
     }
-    if (!job.outputStorageKey || !isArtifactAvailable(job)) {
-      throw new AppError(
-        410,
-        ERROR_CODES.ARTIFACT_EXPIRED,
-        'File kết quả đã hết hạn lưu trữ, vui lòng chạy lại tác vụ'
-      );
-    }
-
-    const rawJson = await this.storage.getText(job.outputStorageKey);
+    const rawJson = await this.storage.getText(await this.requireArtifactKey(job));
     const labelMap = await this.loadLabelMap(job.labelMapStorageKey);
     const artifact = JSON.parse(rawJson) as Record<string, unknown>;
     const formatted = formatArtifactOutput(artifact, format, labelMap);
@@ -669,13 +687,7 @@ export class JobsService {
         'Tác vụ chưa hoàn thành nên chưa có file kết quả'
       );
     }
-    if (!job.outputStorageKey || !isArtifactAvailable(job)) {
-      throw new AppError(
-        410,
-        ERROR_CODES.ARTIFACT_EXPIRED,
-        'File kết quả đã hết hạn lưu trữ, vui lòng chạy lại tác vụ'
-      );
-    }
+    const storageKey = await this.requireArtifactKey(job);
 
     const meta = getArtifactFormatMeta(format);
     const filename = sanitizeDownloadFilename(
@@ -685,16 +697,8 @@ export class JobsService {
     if (!this.storage.getReadStream) {
       throw new AppError(500, ERROR_CODES.INTERNAL_ERROR, 'Storage không hỗ trợ đọc artifact theo luồng');
     }
-    if (typeof this.storage.exists === 'function' && !(await this.storage.exists(job.outputStorageKey))) {
-      throw new AppError(
-        410,
-        ERROR_CODES.ARTIFACT_EXPIRED,
-        'File kết quả đã hết hạn lưu trữ, vui lòng chạy lại tác vụ'
-      );
-    }
-
     if (format === 'json' && !job.labelMapStorageKey) {
-      const stream = await this.storage.getReadStream(job.outputStorageKey);
+      const stream = await this.storage.getReadStream(storageKey);
       return {
         filename,
         contentType: meta.contentType,
@@ -703,7 +707,6 @@ export class JobsService {
     }
 
     const labelMap = await this.loadLabelMap(job.labelMapStorageKey);
-    const storageKey = job.outputStorageKey;
     const stream = streamArtifact(() => this.storage.getReadStream!(storageKey), format, labelMap);
 
     return {
@@ -736,15 +739,13 @@ export class JobsService {
     if (job.status !== 'COMPLETED') {
       throw new AppError(409, ERROR_CODES.CONFLICT, 'Tác vụ Floyd-Warshall chưa hoàn thành');
     }
-    if (!job.outputStorageKey || !isArtifactAvailable(job)) {
-      throw new AppError(410, ERROR_CODES.ARTIFACT_EXPIRED, 'File kết quả đã hết hạn lưu trữ');
-    }
+    const storageKey = await this.requireArtifactKey(job);
 
     const labelMap = await this.loadLabelMap(job.labelMapStorageKey);
     const u = this.resolveVertexRef(rawU, job.graphBlob.vertexCount, labelMap, 'Đỉnh u')!;
     const v = this.resolveVertexRef(rawV, job.graphBlob.vertexCount, labelMap, 'Đỉnh v')!;
 
-    const rawJson = await this.storage.getText(job.outputStorageKey);
+    const rawJson = await this.storage.getText(storageKey);
     const artifact = JSON.parse(rawJson) as { result?: Record<string, unknown> };
     const pair = reconstructFloydPath(artifact.result ?? {}, u, v);
 

@@ -210,4 +210,39 @@ describe('Jobs API (Execution, History, Download & Expiry)', () => {
     expect(expiredDl.status).toBe(410);
     expect(expiredDl.body.error.code).toBe('ARTIFACT_EXPIRED');
   });
+
+  it('reports a missing unexpired artifact consistently and allows recalculation', async () => {
+    const { token, graph } = await registerAndSaveGraph('missing-artifact@example.com', {
+      title: 'Missing Artifact', rawInput: '3 2\n1 2\n2 3', directed: false, weighted: false,
+    });
+    const authorization = `Bearer ${token}`;
+    const submit = () => request(ctx.app).post('/api/v1/jobs')
+      .set('Authorization', authorization).send({ graphId: graph.id, algorithmId: 'floyd_warshall' });
+    const first = await submit();
+    expect(first.status).toBe(202);
+    const id = first.body.data.job.id;
+    expect((await waitForJobTerminal(ctx.app, token, id)).artifactAvailable).toBe(true);
+    const row = await ctx.prisma.computationJob.findUniqueOrThrow({ where: { id } });
+    expect(row.artifactExpiresAt!.getTime()).toBeGreaterThan(Date.now());
+    await ctx.storage.delete(row.outputStorageKey!);
+
+    const url = `/api/v1/jobs/${id}`;
+    const detail = await request(ctx.app).get(url).set('Authorization', authorization);
+    expect(detail.body.data.job).toMatchObject({
+      status: 'COMPLETED', artifactAvailable: false, summaryJson: expect.any(Object),
+    });
+    const history = await request(ctx.app).get('/api/v1/jobs').set('Authorization', authorization);
+    expect(history.body.data.jobs).toMatchObject([{ id, artifactAvailable: false }]);
+    for (const path of ['/download', '/pair?u=1&v=3']) {
+      const unavailable = await request(ctx.app).get(url + path).set('Authorization', authorization);
+      expect(unavailable.status).toBe(410);
+      expect(unavailable.body.error.code).toBe('ARTIFACT_EXPIRED');
+    }
+
+    const recalculated = await submit();
+    expect(recalculated.status).toBe(202);
+    expect((await waitForJobTerminal(ctx.app, token, recalculated.body.data.job.id)).artifactAvailable).toBe(true);
+    const original = await ctx.prisma.computationJob.findUniqueOrThrow({ where: { id } });
+    expect(original.outputStorageKey).toBe(row.outputStorageKey);
+  });
 });

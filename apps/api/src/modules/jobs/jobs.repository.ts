@@ -66,6 +66,7 @@ export class JobsRepository {
       ttlHours?: number;
     };
     verifyArtifactExists: (storageKey: string) => Promise<boolean>;
+    verifyGraphInputExists: () => Promise<boolean>;
     isQueueFull: () => boolean | Promise<boolean>;
     maxQueueDepth: number;
     serializeJobDto: (job: ComputationJobWithRelations) => unknown;
@@ -258,6 +259,12 @@ export class JobsRepository {
         }
 
         return { kind: 'CACHE_HIT', job };
+      }
+
+      if (!(await params.verifyGraphInputExists())) {
+        throw new AppError(
+          404, ERROR_CODES.NOT_FOUND, 'Tệp đồ thị không còn khả dụng. Nạp và lưu lại dữ liệu gốc để khôi phục.'
+        );
       }
 
       // Reserve capacity in PostgreSQL, including jobs not yet published to Redis.

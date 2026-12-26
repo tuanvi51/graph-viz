@@ -94,7 +94,7 @@ export function createApp(deps: AppDependencies): Express {
 
   // Domain Modules
   const graphsRepo = new GraphsRepository(prisma);
-  const graphsService = new GraphsService(graphsRepo, storage, defaultMaxStorageBytes);
+  const graphsService = new GraphsService(graphsRepo, storage, defaultMaxStorageBytes, logger);
   const maxUploadBytes = deps.maxUploadBytes ?? env.MAX_UPLOAD_MB * 1024 * 1024;
   const graphsController = new GraphsController(graphsService, maxUploadBytes);
 

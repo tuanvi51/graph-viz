@@ -76,6 +76,7 @@ export class GraphsRepository {
     };
     defaultMaxStorageBytes: bigint;
     requireExistingBlob?: boolean;
+    replacesStorageKey?: string;
   }): Promise<{ userGraph: UserGraphWithBlob; blobStorageKeyUsed: string } | null> {
     return this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(1, hashtext(${params.userGraph.userId}))`;
@@ -121,6 +122,12 @@ export class GraphsRepository {
         blob = await tx.graphBlob.findUniqueOrThrow({
           where: { graphHash: params.blob.graphHash },
         });
+        if (blob.storageKey === params.replacesStorageKey) {
+          blob = await tx.graphBlob.update({
+            where: { id: blob.id },
+            data: { storageKey: params.blob.storageKey, sizeBytes: params.blob.sizeBytes },
+          });
+        }
       }
 
       const userGraph = await tx.userGraph.create({

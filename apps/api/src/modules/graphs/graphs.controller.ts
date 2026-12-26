@@ -45,7 +45,8 @@ async function receiveUploadedFile(
         headers: req.headers,
         limits: {
           files: 1,
-          fileSize: maxBytes,
+          // Busboy emits 'limit' as soon as it reaches this byte count.
+          fileSize: maxBytes + 1,
           fields: 10,
         },
       });

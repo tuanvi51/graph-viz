@@ -149,6 +149,7 @@ describe('Artifact streaming', () => {
       outputStorageKey: 'jobs/fixture.json', labelMapStorageKey: 'labels/fixture.json', artifactExpiresAt: null,
     }) };
     const storage = {
+      exists: vi.fn(async () => true),
       getText: vi.fn(async (key: string) => {
         if (key !== 'labels/fixture.json') throw new Error('Artifact must not be read into a string');
         return JSON.stringify(labels);
@@ -160,6 +161,7 @@ describe('Artifact streaming', () => {
     const text = await collect(result.stream);
     expect(text).toContain(format === 'json' ? 'pathVerticesLabeled' : format === 'csv' ? 'type,u,v,weight' : 'PATH: Hà Nội');
     expect(storage.getText.mock.calls).toEqual([['labels/fixture.json']]);
+    expect(storage.exists).toHaveBeenCalledWith('jobs/fixture.json');
     expect(storage.getReadStream).toHaveBeenCalled();
   });
 });

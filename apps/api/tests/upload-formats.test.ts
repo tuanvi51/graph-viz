@@ -1,7 +1,7 @@
 import { Readable } from 'node:stream';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { generateSampleGraph } from '@prj/graph-core';
+import { generateSampleGraph, SERVER_LIMITS } from '@prj/graph-core';
 import { createApp } from '../src/app.js';
 import { loadEnv } from '../src/core/config/env.js';
 import { createLogger } from '../src/core/http/logger.js';
@@ -121,6 +121,64 @@ describe('V2: Streaming Upload, Hygiene, Formats, Label Snapshots, CSR Preview, 
       .set('Authorization', `Bearer ${token}`);
     expect(dlCsv.status).toBe(200);
     expect(dlCsv.text).toContain('edge,"HN","DN",750');
+  });
+
+  it('accepts multipart files through the exact byte limit and rejects the next byte', async () => {
+    const token = await register('upload-limit@example.com', 'Upload Limit');
+    const maxBytes = SERVER_LIMITS.MAX_UPLOAD_BYTES;
+    const payload = Buffer.alloc(maxBytes + 1, ' ');
+    payload.write('{"edges":[[1,2]]}');
+
+    for (const size of [maxBytes - 1, maxBytes, maxBytes + 1]) {
+      const res = await request(ctx.app)
+        .post('/api/v1/graphs/upload')
+        .set('Authorization', `Bearer ${token}`)
+        .attach('file', payload.subarray(0, size), 'byte-limit.json');
+      if (size <= maxBytes) {
+        expect(res.status, `${size} bytes`).toBe(201);
+        expect(res.body.data.graph).toMatchObject({ vertexCount: 2, edgeCount: 1 });
+      } else {
+        expect(res.status, `${size} bytes`).toBe(413);
+        expect(res.body.error.code).toBe('VALIDATION_ERROR');
+      }
+    }
+    expect(await ctx.prisma.userGraph.count()).toBe(2);
+  });
+
+  it('uses saved negative, decimal and long vertex labels in jobs and pair queries', async () => {
+    const token = await register('vertex-labels@example.com', 'Vertex Labels');
+    const auth = `Bearer ${token}`;
+    const labels = ['-7', '1.5', 'A'.repeat(129)];
+    const saved = await request(ctx.app).post('/api/v1/graphs').set('Authorization', auth).send({
+      title: 'Vertex labels',
+      rawInput: JSON.stringify({ edges: [[labels[0], labels[1]], [labels[1], labels[2]]] }),
+      directed: true,
+      weighted: false,
+    });
+    expect(saved.status).toBe(201);
+    const graphId = saved.body.data.graph.id;
+    expect(saved.body.data.graph.firstVertexLabel).toBe(labels[0]);
+
+    const bfs = await request(ctx.app).post('/api/v1/jobs').set('Authorization', auth).send({
+      graphId, algorithmId: 'bfs', params: { source: labels[0], target: labels[2] },
+    });
+    expect(bfs.status).toBe(202);
+    const bfsJob = await waitForTerminal(ctx.app, token, bfs.body.data.job.id);
+    expect(bfsJob.status).toBe('COMPLETED');
+    expect(bfsJob.summaryJson).toMatchObject({
+      hops: 2, summaryParams: { source: labels[0], target: labels[2], path: labels.join(' → ') },
+    });
+
+    const floyd = await request(ctx.app).post('/api/v1/jobs').set('Authorization', auth).send({
+      graphId, algorithmId: 'floyd_warshall',
+    });
+    expect(floyd.status).toBe(202);
+    const floydJob = await waitForTerminal(ctx.app, token, floyd.body.data.job.id);
+    expect(floydJob.status).toBe('COMPLETED');
+    const pair = await request(ctx.app).get(`/api/v1/jobs/${floydJob.id}/pair`)
+      .query({ u: labels[1], v: labels[2] }).set('Authorization', auth);
+    expect(pair.status).toBe(200);
+    expect(pair.body.data.pair).toMatchObject({ costLabel: '1', pathVerticesLabeled: labels.slice(1) });
   });
 
   it('rejects oversized lines, huge ArrayBuffer headers before allocation, and storage quota overflow', async () => {

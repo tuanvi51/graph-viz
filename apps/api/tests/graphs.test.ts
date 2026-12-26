@@ -3,10 +3,12 @@ import http from 'node:http';
 import os from 'node:os';
 import type { AddressInfo } from 'node:net';
 import type { Request, Response } from 'express';
+import { parseFlexibleGraphInput } from '@prj/graph-core';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createErrorHandler } from '../src/core/errors/errorHandler.js';
 import { createLogger } from '../src/core/http/logger.js';
+import { runOrphanFileGc } from '../src/modules/cleanup/gcTasks.js';
 import { GraphsRepository } from '../src/modules/graphs/graphs.repository.js';
 import { GraphsService } from '../src/modules/graphs/graphs.service.js';
 import { createTestContext, type TestContext } from './helpers/testApp.js';
@@ -376,6 +378,117 @@ describe('Health & Graphs API', () => {
       expect(detailB.status).toBe(200);
       expect(detailB.body.data.graph.rawInput).toContain('3 2');
     }
+  });
+
+  it('keeps a saved graph visible when its input is missing and repairs it on equivalent re-upload', async () => {
+    const ownerToken = await registerUser('missing-owner@example.com', 'Owner');
+    const uploaderToken = await registerUser('missing-uploader@example.com', 'Uploader');
+    const original = await request(ctx.app).post('/api/v1/graphs')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ title: 'Original', rawInput: 'A B\nB C' });
+    expect(original.status).toBe(201);
+    const graph = original.body.data.graph;
+    const url = `/api/v1/graphs/${graph.id}`;
+    const blob = await ctx.prisma.graphBlob.findUniqueOrThrow({ where: { id: graph.graphBlobId } });
+    await ctx.storage.delete(blob.storageKey);
+
+    const list = await request(ctx.app).get('/api/v1/graphs').set('Authorization', `Bearer ${ownerToken}`);
+    expect(list.body.data.graphs).toMatchObject([{ id: graph.id, inputAvailable: false }]);
+    expect((await request(ctx.app).get(url).set('Authorization', `Bearer ${ownerToken}`)).status).toBe(404);
+    expect((await request(ctx.app).get(url).set('Authorization', `Bearer ${uploaderToken}`)).status).toBe(403);
+    const rejected = await request(ctx.app).post('/api/v1/jobs')
+      .set('Authorization', `Bearer ${ownerToken}`).send({ graphId: graph.id, algorithmId: 'bfs' });
+    expect(rejected.status).toBe(404);
+    expect(await ctx.prisma.computationJob.count()).toBe(0);
+
+    const repair = await request(ctx.app).post('/api/v1/graphs')
+      .set('Authorization', `Bearer ${uploaderToken}`)
+      .send({ title: 'Equivalent', rawInput: '3 2\n1 2\n2 3' });
+    expect(repair.status).toBe(201);
+    expect(repair.body.data.graph).toMatchObject({ graphBlobId: blob.id, inputAvailable: true });
+    const restored = await request(ctx.app).get(url).set('Authorization', `Bearer ${ownerToken}`);
+    expect(restored.body.data.graph).toMatchObject({
+      id: graph.id, title: 'Original', inputAvailable: true, displayLabels: { 1: 'A', 2: 'B', 3: 'C' },
+    });
+    expect((await request(ctx.app).get(url).set('Authorization', `Bearer ${uploaderToken}`)).status).toBe(403);
+  });
+
+  it.each(['+3', '03'])('preserves edges when a saved label %s resembles a header', async (label) => {
+    const token = await registerUser('signed-label@example.com', 'Signed Label');
+    const saved = await request(ctx.app).post('/api/v1/graphs')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        title: 'Header-like labels',
+        rawInput: JSON.stringify({ edges: [[label, '1'], ['1', '2']] }),
+        directed: true,
+        weighted: false,
+      });
+    expect(saved.status).toBe(201);
+    const detail = await request(ctx.app).get(`/api/v1/graphs/${saved.body.data.graph.id}`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(detail.status).toBe(200);
+    const { rawInput, directed, weighted, graphHash } = detail.body.data.graph;
+    const reopened = parseFlexibleGraphInput(rawInput, { directed, weighted });
+    expect(reopened.graphHash).toBe(graphHash);
+    expect(reopened.labelMap).toContain(label);
+  });
+
+  it('keeps committed labels when deleting a redundant upload fails', async () => {
+    await registerUser('cleanup-labels@example.com', 'Cleanup Labels');
+    const owner = await ctx.prisma.user.findUniqueOrThrow({ where: { email: 'cleanup-labels@example.com' } });
+    const repo = new GraphsRepository(ctx.prisma);
+    const service = new GraphsService(repo, ctx.storage);
+    const input = { title: 'Labeled graph', rawInput: 'A B', directed: true, weighted: false };
+    const original = await service.saveGraph(owner.id, input);
+    // Simulate another upload committing the same canonical blob after the first lookup.
+    vi.spyOn(repo, 'findBlobByHash').mockResolvedValueOnce(null);
+    const deleteFile = vi.spyOn(ctx.storage, 'delete').mockRejectedValueOnce(new Error('Storage temporarily unavailable'));
+    try {
+      const saved = await service.saveGraph(owner.id, input);
+      expect(saved.graphBlobId).toBe(original.graphBlobId);
+      expect(deleteFile).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^blobs\//));
+      const reopened = await service.getGraphById(owner.id, saved.id);
+      expect(reopened.displayLabels).toEqual({ 1: 'A', 2: 'B' });
+    } finally {
+      deleteFile.mockRestore();
+    }
+  });
+
+  it.each(['label map', 'blob'])('completes deletion when %s cleanup fails and leaves the orphan for GC', async (file) => {
+    const token = await registerUser('orphan-delete@example.com', 'Orphan Delete');
+    const auth = `Bearer ${token}`;
+    const saved = await request(ctx.app).post('/api/v1/graphs').set('Authorization', auth).send({
+      title: 'Labeled graph', rawInput: 'A B', directed: true, weighted: false,
+    });
+    expect(saved.status).toBe(201);
+    const graphId = saved.body.data.graph.id;
+    const record = await ctx.prisma.userGraph.findUniqueOrThrow({ where: { id: graphId }, include: { graphBlob: true } });
+    expect(record.labelMapStorageKey).toBeTruthy();
+    const labelKey = record.labelMapStorageKey!;
+    const blobKey = record.graphBlob.storageKey;
+    const failedKey = file === 'label map' ? labelKey : blobKey;
+    const otherKey = file === 'label map' ? blobKey : labelKey;
+    const deleteFile = ctx.storage.delete.bind(ctx.storage);
+    const storageDelete = vi.spyOn(ctx.storage, 'delete').mockImplementation(async (key) => {
+      if (key === failedKey) throw new Error('Storage temporarily unavailable');
+      await deleteFile(key);
+    });
+    try {
+      const deleted = await request(ctx.app).delete(`/api/v1/graphs/${graphId}`).set('Authorization', auth);
+      expect(deleted.status).toBe(200);
+      expect(deleted.body.data.deleted).toBe(true);
+      expect(storageDelete).toHaveBeenCalledWith(failedKey);
+      expect(storageDelete).toHaveBeenCalledWith(otherKey);
+      const missing = await request(ctx.app).get(`/api/v1/graphs/${graphId}`).set('Authorization', auth);
+      expect(missing.status).toBe(404);
+      expect(await ctx.prisma.graphBlob.count({ where: { id: record.graphBlobId } })).toBe(0);
+      expect(await ctx.storage.exists(otherKey)).toBe(false);
+      expect(await ctx.storage.exists(failedKey)).toBe(true);
+    } finally {
+      storageDelete.mockRestore();
+    }
+    await runOrphanFileGc(ctx.prisma, ctx.storage, -1000);
+    expect(await ctx.storage.exists(failedKey)).toBe(false);
   });
 
   it('saves freeform string-labeled and CSV/JSON graphs via POST /api/v1/graphs and returns displayLabels', async () => {

@@ -1,6 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import readline from 'node:readline';
+import type { Logger } from 'pino';
 import {
   SERVER_LIMITS,
   parseFlexibleGraphInput,
@@ -76,13 +77,13 @@ function reconstructLabeledInput(
   let collidesWithHeaderRule = false;
   if (allVerticesCovered && allSimpleTokens && !weighted && parsedEdges.length >= 1) {
     const firstEdge = parsedEdges[0];
-    if (/^[1-9]\d*$/.test(firstEdge.uLabel) && /^(0|[1-9]\d*)$/.test(firstEdge.vLabel)) {
-      const candN = Number(firstEdge.uLabel);
-      const candM = Number(firstEdge.vLabel);
-      if (parsedEdges.length - 1 === candM) {
-        collidesWithHeaderRule = true;
-      }
-    }
+    const integerToken = /^[+-]?\d+$/;
+    const headerN = Number(firstEdge.uLabel);
+    const headerM = Number(firstEdge.vLabel);
+    collidesWithHeaderRule = integerToken.test(firstEdge.uLabel)
+      && integerToken.test(firstEdge.vLabel)
+      && Number.isSafeInteger(headerN) && headerN > 0
+      && headerM === parsedEdges.length - 1;
   }
 
   if (allVerticesCovered && allSimpleTokens && !collidesWithHeaderRule) {
@@ -103,7 +104,11 @@ function reconstructLabeledInput(
   );
 }
 
-function toSummaryDto(record: UserGraphWithBlob, firstVertexLabel?: string): UserGraphSummaryDto {
+function toSummaryDto(
+  record: UserGraphWithBlob,
+  inputAvailable: boolean,
+  firstVertexLabel?: string
+): UserGraphSummaryDto {
   return {
     id: record.id,
     graphBlobId: record.graphBlobId,
@@ -117,6 +122,7 @@ function toSummaryDto(record: UserGraphWithBlob, firstVertexLabel?: string): Use
     vertexCount: record.graphBlob.vertexCount,
     edgeCount: record.graphBlob.edgeCount,
     sizeBytes: Number(record.graphBlob.sizeBytes),
+    inputAvailable,
     ...(firstVertexLabel !== undefined ? { firstVertexLabel } : {}),
     createdAt: record.createdAt.toISOString(),
     updatedAt: record.updatedAt.toISOString(),
@@ -127,7 +133,8 @@ export class GraphsService {
   constructor(
     private readonly repo: GraphsRepository,
     private readonly storage: StorageProvider,
-    private readonly defaultMaxStorageBytes = DEFAULT_MAX_STORAGE_BYTES
+    private readonly defaultMaxStorageBytes = DEFAULT_MAX_STORAGE_BYTES,
+    private readonly logger?: Logger
   ) {}
 
   private async persistCanonicalAndCreateUserGraph(params: {
@@ -142,6 +149,9 @@ export class GraphsService {
     metadata?: Record<string, unknown>;
   }): Promise<UserGraphSummaryDto> {
     const existingBlob = await this.repo.findBlobByHash(params.graphHash);
+    const reusableBlob = existingBlob && await this.storage.exists(existingBlob.storageKey)
+      ? existingBlob
+      : null;
     let labelMapStorageKey: string | null = null;
 
     if (params.labelMap && params.labelMap.length > 0) {
@@ -149,18 +159,12 @@ export class GraphsService {
       await this.storage.putText(labelMapStorageKey, JSON.stringify(params.labelMap));
     }
 
-    let candidateStorageKey = existingBlob
-      ? existingBlob.storageKey
+    let candidateStorageKey = reusableBlob
+      ? reusableBlob.storageKey
       : `blobs/${params.graphHash.slice(0, 2)}/${randomUUID()}.txt`;
 
-    let sizeBytes = existingBlob ? existingBlob.sizeBytes : 0n;
+    let sizeBytes = reusableBlob?.sizeBytes ?? 0n;
     let wroteBlobFile = false;
-
-    if (!existingBlob) {
-      const putRes = await this.storage.putText(candidateStorageKey, params.canonicalText);
-      sizeBytes = BigInt(putRes.sizeBytes);
-      wroteBlobFile = true;
-    }
 
     const createUserGraphTx = (requireExistingBlob: boolean) =>
       this.repo.ensureBlobAndCreateUserGraphWithQuota({
@@ -184,10 +188,17 @@ export class GraphsService {
         },
         defaultMaxStorageBytes: this.defaultMaxStorageBytes,
         requireExistingBlob,
+        replacesStorageKey: reusableBlob ? undefined : existingBlob?.storageKey,
       });
 
+    let result;
     try {
-      let result = await createUserGraphTx(Boolean(existingBlob));
+      if (!reusableBlob) {
+        const putRes = await this.storage.putText(candidateStorageKey, params.canonicalText);
+        sizeBytes = BigInt(putRes.sizeBytes);
+        wroteBlobFile = true;
+      }
+      result = await createUserGraphTx(Boolean(reusableBlob));
       if (!result) {
         candidateStorageKey = `blobs/${params.graphHash.slice(0, 2)}/${randomUUID()}.txt`;
         const putRes = await this.storage.putText(candidateStorageKey, params.canonicalText);
@@ -198,23 +209,22 @@ export class GraphsService {
       if (!result) {
         throw new AppError(500, ERROR_CODES.INTERNAL_ERROR, 'Không thể lưu trữ đồ thị');
       }
-
-      if (wroteBlobFile && result.blobStorageKeyUsed !== candidateStorageKey) {
-        await this.storage.delete(candidateStorageKey);
-      }
-
-      const firstLabel =
-        params.labelMap && params.labelMap[1] != null ? String(params.labelMap[1]) : undefined;
-      return toSummaryDto(result.userGraph, firstLabel);
     } catch (err) {
-      if (wroteBlobFile) {
-        await this.storage.delete(candidateStorageKey);
-      }
-      if (labelMapStorageKey) {
-        await this.storage.delete(labelMapStorageKey);
-      }
+      const orphanKeys = [wroteBlobFile ? candidateStorageKey : null, labelMapStorageKey];
+      await Promise.allSettled(orphanKeys.map(async (key) => {
+        if (key) await this.storage.delete(key);
+      }));
       throw err;
     }
+
+    if (wroteBlobFile && result.blobStorageKeyUsed !== candidateStorageKey) {
+      // A failed delete leaves an unreferenced file for orphan GC.
+      await this.storage.delete(candidateStorageKey).catch(() => {});
+    }
+
+    const firstLabel =
+      params.labelMap && params.labelMap[1] != null ? String(params.labelMap[1]) : undefined;
+    return toSummaryDto(result.userGraph, true, firstLabel);
   }
 
   async saveGraph(userId: string, input: CreateGraphInput): Promise<UserGraphSummaryDto> {
@@ -323,8 +333,16 @@ export class GraphsService {
     query: ListGraphsQuery
   ): Promise<{ items: UserGraphSummaryDto[]; nextCursor: string | null }> {
     const res = await this.repo.listUserGraphs(userId, query);
+    const availability = new Map<string, Promise<boolean>>();
+    for (const { graphBlob } of res.items) {
+      if (!availability.has(graphBlob.storageKey)) {
+        availability.set(graphBlob.storageKey, this.storage.exists(graphBlob.storageKey));
+      }
+    }
     return {
-      items: res.items.map((row) => toSummaryDto(row)),
+      items: await Promise.all(res.items.map(async (row) =>
+        toSummaryDto(row, (await availability.get(row.graphBlob.storageKey)) === true)
+      )),
       nextCursor: res.nextCursor,
     };
   }
@@ -338,10 +356,17 @@ export class GraphsService {
       throw new AppError(403, ERROR_CODES.FORBIDDEN, 'Bạn không có quyền truy cập đồ thị này');
     }
 
-    const canonicalRawInput =
-      Number(record.graphBlob.sizeBytes) <= INLINE_READ_LIMIT_BYTES
-        ? await this.storage.getText(record.graphBlob.storageKey)
-        : null;
+    let canonicalRawInput: string | null = null;
+    try {
+      if (Number(record.graphBlob.sizeBytes) <= INLINE_READ_LIMIT_BYTES) {
+        canonicalRawInput = await this.storage.getText(record.graphBlob.storageKey);
+      } else if (!(await this.storage.exists(record.graphBlob.storageKey))) {
+        throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Thiếu tệp đồ thị');
+      }
+    } catch (err) {
+      if (!(err instanceof AppError) || err.statusCode !== 404) throw err;
+      throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Tệp đồ thị không còn khả dụng. Tải lại tệp gốc để khôi phục.');
+    }
 
     let parsedLabelMap: Array<string | null> | null = null;
     if (record.labelMapStorageKey) {
@@ -361,7 +386,7 @@ export class GraphsService {
         : canonicalRawInput;
 
     return {
-      ...toSummaryDto(record, firstLabel),
+      ...toSummaryDto(record, true, firstLabel),
       rawInput,
       ...(rawInput && parsedLabelMap
         ? {
@@ -388,19 +413,25 @@ export class GraphsService {
     const deleted = await this.repo.softDeleteUserGraph(graphId, userId);
     if (!deleted) return;
 
-    if (deleted.labelMapStorageKey) {
-      const labelMapReferenced = await this.repo.isLabelMapReferenced(deleted.labelMapStorageKey);
-      if (!labelMapReferenced) {
+    // The deletion is committed. Orphan GC can retry either cleanup independently.
+    try {
+      if (deleted.labelMapStorageKey && !(await this.repo.isLabelMapReferenced(deleted.labelMapStorageKey))) {
         await this.storage.delete(deleted.labelMapStorageKey);
       }
+    } catch (err) {
+      this.logger?.warn({ err, graphId, storageKey: deleted.labelMapStorageKey }, 'Graph label cleanup failed after deletion');
     }
 
-    const blobDeleted = await this.repo.deleteBlobIfUnreferenced(
-      deleted.graphBlobId,
-      deleted.graphHash
-    );
-    if (blobDeleted) {
-      await this.storage.delete(deleted.blobStorageKey);
+    try {
+      const blobDeleted = await this.repo.deleteBlobIfUnreferenced(
+        deleted.graphBlobId,
+        deleted.graphHash
+      );
+      if (blobDeleted) {
+        await this.storage.delete(deleted.blobStorageKey);
+      }
+    } catch (err) {
+      this.logger?.warn({ err, graphId, storageKey: deleted.blobStorageKey }, 'Graph blob cleanup failed after deletion');
     }
   }
 }

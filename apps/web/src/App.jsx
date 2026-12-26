@@ -996,9 +996,15 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    await logoutAccount();
-    setUser(null);
-    clearAccountScopedState();
+    try {
+      await logoutAccount();
+      setSessionNotice('');
+    } catch {
+      setSessionNotice('Đã chuyển về chế độ Khách. Máy chủ chưa xác nhận đăng xuất.');
+    } finally {
+      setUser(null);
+      clearAccountScopedState();
+    }
   };
 
   const executeAlgorithm = async (fastMode) => {

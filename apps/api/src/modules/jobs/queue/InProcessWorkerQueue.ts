@@ -11,6 +11,8 @@ import type {
   QueueStats,
 } from '../../../core/queue/JobQueue.js';
 
+const PUMP_RETRY_DELAY_MS = 1_000;
+
 interface InFlightExecution {
   executionId: string;
   cacheKey: string;
@@ -61,6 +63,7 @@ export class InProcessWorkerQueue implements JobQueue {
   private readonly events = new EventEmitter();
   private pumping = false;
   private pumpAgain = false;
+  private pumpRetryTimer: NodeJS.Timeout | undefined;
   private stopping = false;
   private idleResolvers: Array<() => void> = [];
 
@@ -223,6 +226,7 @@ export class InProcessWorkerQueue implements JobQueue {
 
   async shutdown(graceMs = 5000): Promise<void> {
     this.stopping = true;
+    clearTimeout(this.pumpRetryTimer);
     this.pendingIds.length = 0;
     this.pendingSet.clear();
 
@@ -277,6 +281,7 @@ export class InProcessWorkerQueue implements JobQueue {
   }
 
   private async pump(): Promise<void> {
+    if (this.stopping || this.pumpRetryTimer) return;
     if (this.pumping) {
       this.pumpAgain = true;
       return;
@@ -292,6 +297,7 @@ export class InProcessWorkerQueue implements JobQueue {
             where: { id: nextJobId },
             include: { graphBlob: true },
           });
+          if (this.stopping || this.pendingIds[0] !== nextJobId) continue;
 
           if (!job || job.status !== 'PENDING') {
             this.pendingIds.shift();
@@ -314,7 +320,9 @@ export class InProcessWorkerQueue implements JobQueue {
 
           // Job Coalescing: nếu phép tính cùng cacheKey đang chạy (SHARED hoặc cùng user), gắn vào waiters mà không mở worker mới
           const existingExec = this.activeExecutions.get(cacheKey);
-          if (existingExec && !existingExec.settled) {
+          if (existingExec) {
+            // Cleanup will resume the pump after the result has been persisted.
+            if (existingExec.settled) break;
             this.pendingIds.shift();
             this.pendingSet.delete(nextJobId);
 
@@ -349,8 +357,11 @@ export class InProcessWorkerQueue implements JobQueue {
             break;
           }
 
+          const reusedCache = await this.completePendingFromCache(nextJobId, cacheKey);
+          if (this.stopping || this.pendingIds[0] !== nextJobId) continue;
           this.pendingIds.shift();
           this.pendingSet.delete(nextJobId);
+          if (reusedCache) continue;
 
           const claimed = await this.prisma.computationJob.updateMany({
             where: { id: nextJobId, status: 'PENDING' },
@@ -384,9 +395,56 @@ export class InProcessWorkerQueue implements JobQueue {
       } while (this.pumpAgain && !this.stopping);
     } catch (err) {
       this.logger.error({ err }, 'Worker queue pump failed');
+      if (!this.stopping && this.pendingIds.length > 0) {
+        this.pumpRetryTimer = setTimeout(() => {
+          this.pumpRetryTimer = undefined;
+          void this.pump();
+        }, PUMP_RETRY_DELAY_MS);
+        this.pumpRetryTimer.unref();
+      }
     } finally {
       this.pumping = false;
     }
+  }
+
+  private async completePendingFromCache(jobId: string, cacheKey: string): Promise<boolean> {
+    const cached = await this.prisma.computationCache.findUnique({ where: { cacheKey } });
+    if (!cached?.outputStorageKey || (cached.expiresAt && cached.expiresAt <= new Date())) return false;
+    if (!(await this.storage.exists(cached.outputStorageKey)) || this.stopping) return false;
+
+    const now = new Date();
+    const reused = await this.prisma.$transaction(async (tx) => {
+      const stillValid = await tx.computationCache.updateMany({
+        where: {
+          id: cached.id,
+          outputStorageKey: cached.outputStorageKey,
+          OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+        },
+        data: { lastAccessedAt: now },
+      });
+      if (!stillValid.count) return false;
+
+      const completed = await tx.computationJob.updateMany({
+        where: { id: jobId, status: 'PENDING' },
+        data: {
+          status: 'COMPLETED',
+          cacheId: cached.id,
+          cacheHit: true,
+          resolvedAlgorithmId: cached.algorithmId,
+          outputStorageKey: cached.outputStorageKey,
+          artifactExpiresAt: cached.expiresAt,
+          summaryJson: cached.summaryJson as Prisma.InputJsonValue,
+          ...(cached.previewSubgraphJson
+            ? { previewSubgraphJson: cached.previewSubgraphJson as Prisma.InputJsonValue }
+            : {}),
+          startedAt: now,
+          completedAt: now,
+        },
+      });
+      return completed.count === 1;
+    });
+    if (reused) this.emitJobEvent({ jobId, status: 'COMPLETED', stage: 'COMPLETED' });
+    return reused;
   }
 
   private async launchWorkerForExecution(

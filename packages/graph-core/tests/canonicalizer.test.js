@@ -191,7 +191,8 @@ describe('buildCacheKey', () => {
     expect(jobParamsSchema.safeParse({ source: true }).success).toBe(false);
     expect(jobParamsSchema.safeParse({ target: [2] }).success).toBe(false);
     expect(jobParamsSchema.safeParse({ source: { v: 1 } }).success).toBe(false);
-    expect(jobParamsSchema.safeParse({ source: '1.5' }).success).toBe(false);
+    expect(jobParamsSchema.parse({ source: '1.5' })).toEqual({ source: '1.5' });
+    expect(jobParamsSchema.safeParse({ source: 1.5 }).success).toBe(false);
     expect(jobParamsSchema.safeParse({ source: 1e25 }).success).toBe(false);
     expect(jobParamsSchema.safeParse({ source: 100001 }).success).toBe(false);
     expect(pairQuerySchema.safeParse({ u: 1, v: 1001 }).success).toBe(false);

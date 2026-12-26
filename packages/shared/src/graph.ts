@@ -34,6 +34,7 @@ export interface UserGraphSummaryDto {
   vertexCount: number;
   edgeCount: number;
   sizeBytes: number;
+  inputAvailable: boolean;
   firstVertexLabel?: string;
   createdAt: string;
   updatedAt: string;
