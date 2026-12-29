@@ -60,7 +60,7 @@ describe('V2: Streaming Upload, Hygiene, Formats, Label Snapshots, CSR Preview, 
     const csvContent = [
       'from,to,weight',
       'HN,DN,750',
-      'DN,HCM,900',
+      'dn,HCM,900',
       'HN,HCM,1800',
     ].join('\n');
 
@@ -78,7 +78,7 @@ describe('V2: Streaming Upload, Hygiene, Formats, Label Snapshots, CSR Preview, 
     expect(graph.vertexCount).toBe(3);
     const detail = await request(ctx.app).get(`/api/v1/graphs/${graph.id}`)
       .set('Authorization', `Bearer ${token}`);
-    expect(detail.body.data.graph.displayLabels).toEqual({ 1: 'DN', 2: 'HCM', 3: 'HN' });
+    expect(detail.body.data.graph.displayLabels).toEqual({ 1: 'dn', 2: 'hcm', 3: 'hn' });
 
     // Check /auth/me includes quota stats
     const meRes = await request(ctx.app)
@@ -87,18 +87,17 @@ describe('V2: Streaming Upload, Hygiene, Formats, Label Snapshots, CSR Preview, 
     expect(meRes.status).toBe(200);
     expect(meRes.body.data.user.quota.usedStorageBytes).toBeGreaterThan(0);
 
-    // Remember sorted labels: 1=DN, 2=HCM, 3=HN -> HN(3) -> HCM(2)
     const jobRes = await request(ctx.app)
       .post('/api/v1/jobs')
       .set('Authorization', `Bearer ${token}`)
-      .send({ graphId: graph.id, algorithmId: 'dijkstra', params: { source: 3, target: 2 } });
+      .send({ graphId: graph.id, algorithmId: 'dijkstra', params: { source: 'hN', target: 'HcM' } });
     expect(jobRes.status).toBe(202);
     const jobId = jobRes.body.data.job.id as string;
 
     const done = await waitForTerminal(ctx.app, token, jobId);
     expect(done.status).toBe('COMPLETED');
 
-    // Delete UserGraph -> Job must STILL restore original labels from its snapshot!
+    // The job keeps the normalized labels in its own snapshot.
     const delRes = await request(ctx.app)
       .delete(`/api/v1/graphs/${graph.id}`)
       .set('Authorization', `Bearer ${token}`);
@@ -108,19 +107,19 @@ describe('V2: Streaming Upload, Hygiene, Formats, Label Snapshots, CSR Preview, 
       .get(`/api/v1/jobs/${jobId}/download?format=json`)
       .set('Authorization', `Bearer ${token}`);
     expect(dlJson.status).toBe(200);
-    expect(JSON.parse(dlJson.text).result.pathVerticesLabeled).toEqual(['HN', 'DN', 'HCM']);
+    expect(JSON.parse(dlJson.text).result.pathVerticesLabeled).toEqual(['hn', 'dn', 'hcm']);
 
     const dlTxt = await request(ctx.app)
       .get(`/api/v1/jobs/${jobId}/download?format=txt`)
       .set('Authorization', `Bearer ${token}`);
     expect(dlTxt.status).toBe(200);
-    expect(dlTxt.text).toContain('PATH: HN -> DN -> HCM');
+    expect(dlTxt.text).toContain('PATH: hn -> dn -> hcm');
 
     const dlCsv = await request(ctx.app)
       .get(`/api/v1/jobs/${jobId}/download?format=csv`)
       .set('Authorization', `Bearer ${token}`);
     expect(dlCsv.status).toBe(200);
-    expect(dlCsv.text).toContain('edge,"HN","DN",750');
+    expect(dlCsv.text).toContain('edge,"hn","dn",750');
   });
 
   it('accepts multipart files through the exact byte limit and rejects the next byte', async () => {
@@ -149,6 +148,7 @@ describe('V2: Streaming Upload, Hygiene, Formats, Label Snapshots, CSR Preview, 
     const token = await register('vertex-labels@example.com', 'Vertex Labels');
     const auth = `Bearer ${token}`;
     const labels = ['-7', '1.5', 'A'.repeat(129)];
+    const normalizedLabels = ['-7', '1.5', 'a'.repeat(129)];
     const saved = await request(ctx.app).post('/api/v1/graphs').set('Authorization', auth).send({
       title: 'Vertex labels',
       rawInput: JSON.stringify({ edges: [[labels[0], labels[1]], [labels[1], labels[2]]] }),
@@ -166,7 +166,7 @@ describe('V2: Streaming Upload, Hygiene, Formats, Label Snapshots, CSR Preview, 
     const bfsJob = await waitForTerminal(ctx.app, token, bfs.body.data.job.id);
     expect(bfsJob.status).toBe('COMPLETED');
     expect(bfsJob.summaryJson).toMatchObject({
-      hops: 2, summaryParams: { source: labels[0], target: labels[2], path: labels.join(' → ') },
+      hops: 2, summaryParams: { source: '-7', target: normalizedLabels[2], path: normalizedLabels.join(' → ') },
     });
 
     const floyd = await request(ctx.app).post('/api/v1/jobs').set('Authorization', auth).send({
@@ -178,7 +178,7 @@ describe('V2: Streaming Upload, Hygiene, Formats, Label Snapshots, CSR Preview, 
     const pair = await request(ctx.app).get(`/api/v1/jobs/${floydJob.id}/pair`)
       .query({ u: labels[1], v: labels[2] }).set('Authorization', auth);
     expect(pair.status).toBe(200);
-    expect(pair.body.data.pair).toMatchObject({ costLabel: '1', pathVerticesLabeled: labels.slice(1) });
+    expect(pair.body.data.pair).toMatchObject({ costLabel: '1', pathVerticesLabeled: normalizedLabels.slice(1) });
   });
 
   it('rejects oversized lines, huge ArrayBuffer headers before allocation, and storage quota overflow', async () => {
@@ -558,7 +558,7 @@ describe('V2: Streaming Upload, Hygiene, Formats, Label Snapshots, CSR Preview, 
     expect(dijkstraJob.status).toBe(202);
     const doneDijkstra = await waitForTerminal(ctx.app, token, dijkstraJob.body.data.job.id);
     expect(doneDijkstra.status).toBe('COMPLETED');
-    expect(doneDijkstra.summaryJson.summaryParams.path).toBe('HaNoi → HaiPhong → QuangNinh');
+    expect(doneDijkstra.summaryJson.summaryParams.path).toBe('hanoi → haiphong → quangninh');
 
     const floydJob = await request(ctx.app)
       .post('/api/v1/jobs')
@@ -578,7 +578,7 @@ describe('V2: Streaming Upload, Hygiene, Formats, Label Snapshots, CSR Preview, 
     expect(pairRes.status).toBe(200);
     expect(pairRes.body.data.pair.ok).toBe(true);
     expect(pairRes.body.data.pair.costLabel).toBe('150');
-    expect(pairRes.body.data.pair.pathVerticesLabeled).toEqual(['HaNoi', 'HaiPhong', 'QuangNinh']);
+    expect(pairRes.body.data.pair.pathVerticesLabeled).toEqual(['hanoi', 'haiphong', 'quangninh']);
 
     // Also test 0-indexed labels ('0' must resolve via labelMap before 1..n check)
     const zeroGraph = await request(ctx.app)

@@ -49,6 +49,17 @@ export async function getUserGraphDetail(id) {
   return data.graph;
 }
 
+export async function searchUserGraphVertices(id, { q = '', limit = 50 } = {}) {
+  const params = new URLSearchParams();
+  if (q) params.set('q', q);
+  params.set('limit', String(limit));
+  const { data } = await apiRequest(`/graphs/${encodeURIComponent(id)}/vertices?${params.toString()}`);
+  return {
+    vertices: data?.vertices || [],
+    total: data?.total ?? 0,
+  };
+}
+
 export async function deleteUserGraph(id) {
   await apiRequest(`/graphs/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }

@@ -138,9 +138,9 @@ describe('V3: Single-Source Cache, All-Pairs Cache, S3/BullMQ Adapters & Starter
     expect(pairRes.status).toBe(200);
     expect(pairRes.body.data.pair).toMatchObject({
       ok: true,
-      uLabel: 'A',
-      vLabel: 'C',
-      pathVerticesLabeled: ['A', 'B', 'C'],
+      uLabel: 'a',
+      vLabel: 'c',
+      pathVerticesLabeled: ['a', 'b', 'c'],
       costLabel: '7',
     });
 

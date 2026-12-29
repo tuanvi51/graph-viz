@@ -6,7 +6,12 @@ import path from 'node:path';
 import Busboy from 'busboy';
 import type { Request, Response } from 'express';
 import { SERVER_LIMITS } from '@prj/graph-core';
-import { ERROR_CODES, type CreateGraphInput, type ListGraphsQuery } from '@prj/shared';
+import {
+  ERROR_CODES,
+  type CreateGraphInput,
+  type ListGraphVerticesQuery,
+  type ListGraphsQuery,
+} from '@prj/shared';
 import { AppError } from '../../core/errors/AppError.js';
 import { sendSuccess } from '../../core/http/response.js';
 import type { GraphsService } from './graphs.service.js';
@@ -244,6 +249,13 @@ export class GraphsController {
     const { id } = req.validated!.params as { id: string };
     const graph = await this.graphsService.getGraphById(req.user!.id, id);
     sendSuccess(res, { graph }, 200);
+  };
+
+  listVertices = async (req: Request, res: Response): Promise<void> => {
+    const { id } = req.validated!.params as { id: string };
+    const query = req.validated!.query as ListGraphVerticesQuery;
+    const result = await this.graphsService.searchGraphVertices(req.user!.id, id, query);
+    sendSuccess(res, result, 200);
   };
 
   remove = async (req: Request, res: Response): Promise<void> => {

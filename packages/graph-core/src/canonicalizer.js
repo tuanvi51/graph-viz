@@ -138,7 +138,8 @@ function parseOptionalVertex(value) {
  */
 export function canonicalizeAlgorithmParams(resolvedAlgorithmId, params = {}) {
   const p = params || {};
-  const source = parseOptionalVertex(p.source) ?? 1;
+  const rawSource = parseOptionalVertex(p.source);
+  const source = rawSource ?? 1;
   const target = parseOptionalVertex(p.target);
   let effective = {};
 
@@ -151,7 +152,7 @@ export function canonicalizeAlgorithmParams(resolvedAlgorithmId, params = {}) {
     case 'dfs': {
       const dfsMode = p.dfsMode || (target !== null ? 'path' : 'cycle');
       if (dfsMode === 'cycle') {
-        effective = { dfsMode: 'cycle' };
+        effective = rawSource !== null ? { dfsMode: 'cycle', source: rawSource } : { dfsMode: 'cycle' };
       } else if (dfsMode === 'path') {
         effective = target !== null ? { dfsMode: 'path', source, target } : { dfsMode: 'path', source };
       } else {

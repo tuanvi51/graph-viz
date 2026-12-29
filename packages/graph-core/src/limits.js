@@ -71,12 +71,12 @@ export const SERVER_LIMITS = Object.freeze({
  * Phiên bản logic + định dạng kết quả của từng thuật toán để tự vô hiệu hóa cache khi nâng cấp.
  */
 export const ALGO_VERSIONS = Object.freeze({
-  bfs: 1,
-  dfs: 1,
-  dijkstra: 2,
+  bfs: 2,
+  dfs: 2,
+  dijkstra: 3,
   bellman_ford: 2,
   floyd_warshall: 1,
-  kruskal: 1,
-  prim: 1,
+  kruskal: 2,
+  prim: 2,
   hamilton: 1,
 });

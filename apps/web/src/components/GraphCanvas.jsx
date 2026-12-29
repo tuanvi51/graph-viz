@@ -35,6 +35,22 @@ export function resolvePickedCanvasVertex(nodeId, graph, isPreviewSubgraph = fal
   return nodeId;
 }
 
+export function resolveSyncedCanvasSourceId(currentSource, graph) {
+  if (!graph || currentSource === undefined || currentSource === null) return null;
+  const trimmed = String(currentSource).trim();
+  if (trimmed === '' || !/^\d+$/.test(trimmed)) return null;
+  const id = Number(trimmed);
+  if (!Number.isInteger(id) || id < 1 || id > graph.n) return null;
+  return id;
+}
+
+export function getCanvasSourceButtonLabel({ sourceOptional = false, isCurrentSource = false } = {}) {
+  if (sourceOptional) {
+    return isCurrentSource ? '✓ Đỉnh bắt đầu' : 'Đặt làm Đỉnh bắt đầu';
+  }
+  return isCurrentSource ? '✓ Nguồn' : 'Đặt làm Nguồn';
+}
+
 export default function GraphCanvas({
   graph,
   positions,
@@ -51,6 +67,7 @@ export default function GraphCanvas({
   largeGraphMeta = null,
   canPickSource = false,
   canPickTarget = false,
+  sourceOptional = false,
   currentSource,
   currentTarget,
   onPickSource,
@@ -61,6 +78,7 @@ export default function GraphCanvas({
   const [hoverInfo, setHoverInfo] = useState(null);
   const [selectedInfo, setSelectedInfo] = useState(null);
   const [showLegend, setShowLegend] = useState(false);
+  const prevSourceRef = useRef(currentSource);
 
   const callbacksRef = useRef({ onPositionsChange });
   callbacksRef.current = { onPositionsChange };
@@ -95,6 +113,7 @@ export default function GraphCanvas({
     ctrl.setGraph(graph, layout.positions, []);
     setHoverInfo(null);
     setSelectedInfo(null);
+    prevSourceRef.current = currentSource;
     ctrl.routes = structuredClone(layout.edgeRoutes);
     ctrl._updateAllGeometry();
     ctrl.fitToView();
@@ -145,6 +164,22 @@ export default function GraphCanvas({
   useEffect(() => {
     controllerRef?.current?.fitToView();
   }, [isPresentation]);
+
+  useEffect(() => {
+    if (prevSourceRef.current === currentSource) return;
+    prevSourceRef.current = currentSource;
+    if (!graph || isPreviewSubgraph || !canPickSource) return;
+
+    const nextNodeId = resolveSyncedCanvasSourceId(currentSource, graph);
+    if (nextNodeId === null) {
+      setSelectedInfo((prev) => (prev?.type === 'node' ? null : prev));
+      controllerRef?.current?.setSelectedNode?.(null);
+      return;
+    }
+
+    setSelectedInfo({ type: 'node', id: nextNodeId });
+    controllerRef?.current?.setSelectedNode?.(nextNodeId);
+  }, [currentSource, canPickSource, graph, isPreviewSubgraph, controllerRef]);
 
   const activeTip = hoverInfo || selectedInfo;
   const selectedNodeId = selectedInfo?.type === 'node' ? selectedInfo.id : null;
@@ -349,18 +384,28 @@ export default function GraphCanvas({
                   <button
                     type="button"
                     className={`hud-pick-btn ${isCurrentSource ? 'is-active' : ''}`}
-                    onClick={() => onPickSource(pickedVertexValue)}
+                    aria-pressed={isCurrentSource}
+                    title={
+                      sourceOptional && isCurrentSource
+                        ? 'Bấm lại để bỏ chọn đỉnh bắt đầu (về Toàn đồ thị)'
+                        : undefined
+                    }
+                    onClick={() =>
+                      onPickSource(sourceOptional && isCurrentSource ? '' : pickedVertexValue)
+                    }
                   >
-                    {isCurrentSource ? '✓ Nguồn' : 'Đặt làm Nguồn'}
+                    {getCanvasSourceButtonLabel({ sourceOptional, isCurrentSource })}
                   </button>
                 )}
                 {canPickTarget && onPickTarget && (
                   <button
                     type="button"
                     className={`hud-pick-btn ${isCurrentTarget ? 'is-active' : ''}`}
+                    aria-pressed={isCurrentTarget}
+                    title={isCurrentTarget ? 'Bấm lại để bỏ chọn đỉnh đích' : undefined}
                     onClick={() => onPickTarget(isCurrentTarget ? '' : pickedVertexValue)}
                   >
-                    {isCurrentTarget ? '✓ Đích (bỏ)' : 'Đặt làm Đích'}
+                    {isCurrentTarget ? '✓ Đích' : 'Đặt làm Đích'}
                   </button>
                 )}
               </span>

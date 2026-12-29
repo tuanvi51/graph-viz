@@ -1,7 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { formatWeightUnits } from '@prj/graph-core/fixedPoint';
 import { VI, formatMessage } from '../config/vi.js';
-import { formatMessageParams, formatVertexLabel } from '../utils/vertexLabels.js';
+import {
+  formatDisplayMessageParams,
+  formatMessageParams,
+  formatVertexLabel,
+} from '../utils/vertexLabels.js';
 import FloydMatrix from './FloydMatrix.jsx';
 
 const MAX_INLINE_ORDER_CHIPS = 32;
@@ -106,9 +110,15 @@ export default function ResultPanel({
 
   const activeResult = result || serverSummary;
   const summaryText = result?.summaryKey
-    ? formatMessage(result.summaryKey, formatMessageParams(result.summaryParams, displayLabels))
+    ? formatMessage(
+        result.summaryKey,
+        formatDisplayMessageParams(result.summaryParams, displayLabels)
+      )
     : serverSummary?.summaryKey
-      ? formatMessage(serverSummary.summaryKey, serverSummary.summaryParams)
+      ? formatMessage(
+          serverSummary.summaryKey,
+          formatDisplayMessageParams(serverSummary.summaryParams, null)
+        )
       : null;
 
   const suggestionText =
@@ -217,7 +227,6 @@ export default function ResultPanel({
   }
 
   const cleanedComplexity = cleanComplexityLabel(activeResult?.complexity);
-  const computeTimeVal = result?.computeMs ?? serverSummary?.computeTimeMs;
   const isMstAlgo =
     Boolean(result?.treeEdgeIds) || resolvedAlgoId === 'kruskal' || resolvedAlgoId === 'prim';
 
@@ -364,11 +373,6 @@ export default function ResultPanel({
                   Rừng khung: <strong>{activeResult.treeCount} cây</strong>
                 </span>
               )}
-              {computeTimeVal !== undefined && computeTimeVal !== null && (
-                <span className="meta-chip">
-                  Thời gian: <strong>{computeTimeVal} ms</strong>
-                </span>
-              )}
               {cleanedComplexity && (
                 <span className="meta-chip">
                   <strong>{cleanedComplexity}</strong>
@@ -382,12 +386,17 @@ export default function ResultPanel({
             {hasVisualPath && (
               <div className="path-strip">
                 <strong style={{ marginRight: 4 }}>Đường đi:</strong>
-                {result.pathVertices.map((v, idx) => (
+                {result.pathVertices.slice(0, MAX_INLINE_ORDER_CHIPS).map((v, idx) => (
                   <React.Fragment key={`path-${idx}-${v}`}>
                     {idx > 0 && <span style={{ color: '#64748b', fontWeight: 700 }}>→</span>}
                     <span className="vertex-chip is-green">{formatVertexLabel(v, displayLabels)}</span>
                   </React.Fragment>
                 ))}
+                {result.pathVertices.length > MAX_INLINE_ORDER_CHIPS && (
+                  <span className="meta-chip">
+                    +{result.pathVertices.length - MAX_INLINE_ORDER_CHIPS} đỉnh
+                  </span>
+                )}
               </div>
             )}
 
@@ -396,7 +405,7 @@ export default function ResultPanel({
                 <strong style={{ marginRight: 4 }}>
                   {isNegCycleDisplay ? 'Chu trình âm:' : 'Chu trình:'}
                 </strong>
-                {result.cycleVertices.map((v, idx) => (
+                {result.cycleVertices.slice(0, MAX_INLINE_ORDER_CHIPS).map((v, idx) => (
                   <React.Fragment key={`cyc-${idx}-${v}`}>
                     {idx > 0 && <span style={{ color: '#64748b', fontWeight: 700 }}>→</span>}
                     <span className={`vertex-chip ${isNegCycleDisplay ? 'is-red' : 'is-purple'}`}>
@@ -404,6 +413,11 @@ export default function ResultPanel({
                     </span>
                   </React.Fragment>
                 ))}
+                {result.cycleVertices.length > MAX_INLINE_ORDER_CHIPS && (
+                  <span className="meta-chip">
+                    +{result.cycleVertices.length - MAX_INLINE_ORDER_CHIPS} đỉnh
+                  </span>
+                )}
               </div>
             )}
 

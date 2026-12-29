@@ -237,6 +237,7 @@ export declare function parseFlexibleGraphInput(
     maxEdges?: number;
     flexibleWeights?: boolean;
     preferExplicitFlags?: boolean;
+    preserveVertexLabelCase?: boolean;
   }
 ): {
   ok: boolean;

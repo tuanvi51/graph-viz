@@ -2014,9 +2014,120 @@ table.data-table-vertical tbody tr.is-neg-row th {
 }
 
 .hud-pick-btn.is-active {
-  background: #dbeafe;
-  border-color: #93c5fd;
+  background: #1d4ed8;
+  border-color: #1e40af;
+  color: #ffffff;
+}
+
+.hud-pick-btn.is-active:hover {
+  background: #1e40af;
+  border-color: #1e3a8a;
+  color: #ffffff;
+}
+
+.vertex-combobox {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.vertex-combobox-input {
+  width: 100%;
+  padding-right: 28px !important;
+  min-width: 0;
+}
+
+.vertex-combobox-toggle {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #64748b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.vertex-combobox-toggle:hover {
+  background: #f1f5f9;
+  color: #1e293b;
+}
+
+.vertex-combobox-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 45;
+  max-height: 216px;
+  overflow-y: auto;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vertex-combobox-menu.is-upward {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
+.vertex-combobox-option {
+  width: 100%;
+  text-align: left;
+  padding: 6px 9px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 0.84rem;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.vertex-combobox-option:hover,
+.vertex-combobox-option.is-highlighted {
+  background: #f1f5f9;
+}
+
+.vertex-combobox-option.is-selected {
+  background: #eff6ff;
   color: #1d4ed8;
+  font-weight: 600;
+}
+
+.vertex-combobox-option.is-empty-option {
+  color: #475569;
+  border-bottom: 1px solid #f1f5f9;
+  border-radius: 7px 7px 4px 4px;
+}
+
+.vertex-combobox-option-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vertex-combobox-status {
+  padding: 6px 9px;
+  font-size: 0.76rem;
+  color: #64748b;
 }
 
 .canvas-preview-banner {

@@ -113,7 +113,7 @@ describe('Streaming Parser, Custom Labels, Multi-format Export & Subgraph Previe
     const options = { inputFormat: 'JSON', jsonChunks: true, maxLineLength: 64 };
     const result = await parseGraphStream(['{"edges":[["H', 'N","DN",-2]],\n', '"weighted":true,"directed":true}'], options);
     expect(result.canonicalText).toBe('2 1\n2 1 -2');
-    expect(result.labelMap).toEqual([null, 'DN', 'HN']);
+    expect(result.labelMap).toEqual([null, 'dn', 'hn']);
     for (const invalid of ['{"edges":[[1,2],]}', '{"edges":[', '{"edges":[[1,2]]}true']) {
       expect((await parseGraphStream([invalid], options)).ok).toBe(false);
     }
@@ -151,8 +151,7 @@ describe('Streaming Parser, Custom Labels, Multi-format Export & Subgraph Previe
 
     expect(parsed.ok).toBe(true);
     expect(parsed.hasCustomLabels).toBe(true);
-    // Sorted alphabetically: DN -> 1, HCM -> 2, HN -> 3
-    expect(parsed.labelMap).toEqual([null, 'DN', 'HCM', 'HN']);
+    expect(parsed.labelMap).toEqual([null, 'dn', 'hcm', 'hn']);
 
     const artifact = {
       jobId: 'job-1',
@@ -170,15 +169,15 @@ describe('Streaming Parser, Custom Labels, Multi-format Export & Subgraph Previe
 
     const jsonOut = formatArtifactOutput(artifact, 'json', parsed.labelMap);
     const parsedOut = JSON.parse(jsonOut.content);
-    expect(parsedOut.result.pathVerticesLabeled).toEqual(['HN', 'DN', 'HCM']);
+    expect(parsedOut.result.pathVerticesLabeled).toEqual(['hn', 'dn', 'hcm']);
 
     const txtOut = formatArtifactOutput(artifact, 'txt', parsed.labelMap);
-    expect(txtOut.content).toContain('PATH: HN -> DN -> HCM');
-    expect(txtOut.content).toContain('HN DN 750');
+    expect(txtOut.content).toContain('PATH: hn -> dn -> hcm');
+    expect(txtOut.content).toContain('hn dn 750');
 
     const csvOut = formatArtifactOutput(artifact, 'csv', parsed.labelMap);
-    expect(csvOut.content).toContain('edge,"HN","DN",750');
-    expect(csvOut.content).toContain('edge,"DN","HCM",900');
+    expect(csvOut.content).toContain('edge,"hn","dn",750');
+    expect(csvOut.content).toContain('edge,"dn","hcm",900');
   });
 
   it('parses JSON and 0-indexed TXT inputs and extracts <= 200 vertex preview subgraph for large graphs', async () => {
@@ -187,7 +186,7 @@ describe('Streaming Parser, Custom Labels, Multi-format Export & Subgraph Previe
       { inputFormat: 'JSON' }
     );
     expect(jsonRes.ok).toBe(true);
-    expect(jsonRes.labelMap).toEqual([null, 'A', 'B', 'C']);
+    expect(jsonRes.labelMap).toEqual([null, 'a', 'b', 'c']);
 
     const txt0 = await parseGraphStream(linesFromString('3 2\n0 1\n1 2'), {
       inputFormat: 'TXT_EDGE_LIST',
@@ -249,7 +248,7 @@ describe('Streaming Parser, Custom Labels, Multi-format Export & Subgraph Previe
 
     const strCsv = await parseGraphStream('HN,DN\nDN,HCM', { inputFormat: 'CSV' });
     expect(strCsv.ok).toBe(true);
-    expect(strCsv.labelMap).toEqual([null, 'DN', 'HCM', 'HN']);
+    expect(strCsv.labelMap).toEqual([null, 'dn', 'hcm', 'hn']);
   });
 
   it('parses minified single-line JSON > 4096 chars, UTF-8 BOM across formats, and plain string inputs', async () => {
@@ -381,5 +380,67 @@ describe('Streaming Parser, Custom Labels, Multi-format Export & Subgraph Previe
       200
     );
     expect(preview).toBeNull();
+  });
+
+  it('extracts a connected 200-vertex subtree for Kruskal MST and BFS/DFS/Dijkstra parentTree previews, and returns null on NO_SOLUTION', async () => {
+    const runAlgo = (algo, graph, params) => {
+      const it = algo.run(graph, params, { recordSteps: false });
+      while (true) {
+        const s = it.next();
+        if (s.done) return s.value;
+      }
+    };
+
+    // 1. Connected 300-vertex weighted graph where Kruskal picks 100 disjoint light pairs across 1..300 first
+    const kruskalEdges = [];
+    for (let i = 1; i <= 100; i++) {
+      kruskalEdges.push(`${i} ${i + 200} 1`);
+    }
+    for (let i = 1; i < 300; i++) {
+      kruskalEdges.push(`${i} ${i + 1} 50`);
+    }
+    const parsedUndir = await parseGraphStream(
+      linesFromString(`300 ${kruskalEdges.length}\n${kruskalEdges.join('\n')}`),
+      {
+        inputFormat: 'TXT_EDGE_LIST',
+        directed: false,
+        weighted: true,
+      }
+    );
+    expect(parsedUndir.ok).toBe(true);
+    const kruskalRes = runAlgo(ALGORITHM_REGISTRY.kruskal, parsedUndir.canonicalGraph, {});
+    const kruskalPreview = extractPreviewSubgraph(kruskalRes, parsedUndir.canonicalGraph, null, 200);
+    expect(kruskalPreview).not.toBeNull();
+    expect(kruskalPreview.n).toBe(200);
+    expect(kruskalPreview.edgeCount).toBe(199);
+
+    // 2. Directed 250-vertex DAG: BFS, Dijkstra, and DFS (traversal, no target) produce connected 200-vertex/199-edge tree previews
+    const dagLines = ['250 249'];
+    for (let i = 1; i < 250; i++) {
+      dagLines.push(`${i} ${i + 1} ${(i % 7) + 1}`);
+    }
+    const parsedDag = await parseGraphStream(linesFromString(dagLines.join('\n')), {
+      inputFormat: 'TXT_EDGE_LIST',
+      directed: true,
+      weighted: true,
+    });
+    expect(parsedDag.ok).toBe(true);
+
+    for (const [algoId, params] of [
+      ['bfs', { source: 1 }],
+      ['dijkstra', { source: 1 }],
+      ['dfs', { dfsMode: 'traversal', source: 1 }],
+    ]) {
+      const res = runAlgo(ALGORITHM_REGISTRY[algoId], parsedDag.canonicalGraph, params);
+      const preview = extractPreviewSubgraph(res, parsedDag.canonicalGraph, null, 200);
+      expect(preview, `${algoId} preview should not be null`).not.toBeNull();
+      expect(preview.n, `${algoId} preview vertices`).toBe(200);
+      expect(preview.edgeCount, `${algoId} preview edges`).toBe(199);
+    }
+
+    // 3. DFS cycle NO_SOLUTION returns null instead of 200-vertex 0-edge dot grid
+    const noCycleRes = runAlgo(ALGORITHM_REGISTRY.dfs, parsedDag.canonicalGraph, { dfsMode: 'cycle' });
+    expect(noCycleRes.status).toBe('NO_SOLUTION');
+    expect(extractPreviewSubgraph(noCycleRes, parsedDag.canonicalGraph, null, 200)).toBeNull();
   });
 });

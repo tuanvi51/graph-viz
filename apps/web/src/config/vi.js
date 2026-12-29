@@ -62,6 +62,12 @@ export function formatNormalizationNotice(report) {
   const parts = [];
   if (report?.droppedCount) parts.push(`gộp ${report.droppedCount} cạnh trùng`);
   if (report?.removedLoopCount) parts.push(`bỏ ${report.removedLoopCount} cạnh khuyên`);
+  if (report?.defaultedWeightCount) {
+    parts.push(`tự gán trọng số mặc định = 1 cho ${report.defaultedWeightCount} cạnh thiếu trọng số`);
+  }
+  if (report?.ignoredWeightCount) {
+    parts.push(`bỏ qua trọng số của ${report.ignoredWeightCount} cạnh (đồ thị không trọng số)`);
+  }
   if (parts.length === 0) return '';
   if (parts.length === 1) return `Đã ${parts[0]}.`;
   return `Đã ${parts.slice(0, -1).join(', ')} và ${parts[parts.length - 1]}.`;
@@ -111,7 +117,9 @@ export function formatMessage(key, params = {}) {
     case 'dfs.summary_cycle':
       return `Phát hiện chu trình: ${p.cycle} (${p.length} cạnh).`;
     case 'dfs.summary_no_cycle':
-      return `Đồ thị không chứa chu trình nào (đã duyệt toàn bộ ${p.n} đỉnh).`;
+      return p.source !== undefined && p.source !== null && p.source !== ''
+        ? `Không tìm thấy chu trình nào đi tới được từ đỉnh ${p.source} (đã duyệt ${p.visitedCount}/${p.n} đỉnh).`
+        : `Đồ thị không chứa chu trình nào (đã duyệt toàn bộ ${p.n} đỉnh).`;
     case 'dfs.summary_traversal':
       return `Thứ tự duyệt DFS từ đỉnh ${p.source}: ${p.order} (đã thăm ${p.visitedCount}/${p.n} đỉnh). Lưu ý: DFS bỏ qua trọng số cạnh.`;
 
@@ -207,7 +215,7 @@ export function formatMessage(key, params = {}) {
     case 'err.numeric_range':
       return `Phép tính vượt miền số nguyên an toàn cho phép (${p.detail || 'overflow'}). Dừng thuật toán thay vì trả kết quả sai.`;
     case 'err.dijkstra_negative':
-      return 'Dijkstra không áp dụng được khi đồ thị có cạnh trọng số âm. Hãy chuyển sang Bellman-Ford hoặc Floyd–Warshall.';
+      return 'Dijkstra không áp dụng được khi đồ thị có cạnh trọng số âm. Hãy dùng đồ thị có trọng số không âm.';
     case 'err.mst_directed':
       return 'Kruskal / Prim chỉ áp dụng cho đồ thị vô hướng. Hãy chuyển loại đồ thị sang "Vô hướng".';
     case 'err.hamilton_small_undirected':

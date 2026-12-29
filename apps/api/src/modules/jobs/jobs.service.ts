@@ -113,11 +113,29 @@ export class JobsService {
     const trimmed = String(raw).trim();
 
     if (labelMap) {
+      const ciMatches: Array<{ id: number; label: string }> = [];
+      const lowerTarget = trimmed.toLowerCase();
       for (let id = 1; id <= vertexCount; id++) {
         const lbl = labelMap[id];
-        if (lbl !== null && lbl !== undefined && String(lbl).trim() === trimmed) {
+        if (lbl === null || lbl === undefined) continue;
+        const normalizedLabel = String(lbl).trim();
+        if (normalizedLabel === trimmed) {
           return id;
         }
+        if (normalizedLabel.toLowerCase() === lowerTarget) {
+          ciMatches.push({ id, label: normalizedLabel });
+        }
+      }
+      if (ciMatches.length === 1) {
+        return ciMatches[0]!.id;
+      }
+      if (ciMatches.length > 1) {
+        const sample = ciMatches.slice(0, 3).map((m) => m.label).join(', ');
+        throw new AppError(
+          400,
+          ERROR_CODES.VALIDATION_ERROR,
+          `${paramLabel} "${trimmed}" bị trùng không phân biệt hoa/thường (${sample}). Vui lòng nhập đúng chữ hoa/thường.`
+        );
       }
       const hasNumericLabels = labelMap.some(
         (lbl, idx) => idx >= 1 && lbl !== null && lbl !== undefined && /^(0|[1-9]\d*)$/.test(String(lbl).trim())

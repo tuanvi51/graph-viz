@@ -1,7 +1,16 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { formatNormalizationNotice, VI } from '../config/vi.js';
-import { resolveAlgorithmId } from '@prj/graph-core/algorithms';
+import {
+  ALGORITHM_CATEGORIES,
+  getAlgorithmInputRequirements,
+  getCategoryConfig,
+  getSelectionForAlgorithmInCategory,
+  getSelectionForCategory,
+  getTaskCategory,
+  hasTargetValue,
+} from '../config/algorithmCatalog.js';
 import { formatVertexLabel } from '../utils/vertexLabels.js';
+import VertexCombobox from './VertexCombobox.jsx';
 
 export default function ControlPanel({
   rawInput,
@@ -17,12 +26,14 @@ export default function ControlPanel({
   onClearLargeGraph,
   onSelectUploadFile,
   onRequestUploadClick,
+  onSearchLargeVertices = null,
   displayLabels = null,
   onOpenGenerator,
   onOpenCompare,
   onApplyInput,
   algorithmId,
   onAlgorithmChange,
+  onAlgorithmSelectionChange,
   params,
   onParamsChange,
   onRunSimulation,
@@ -39,24 +50,53 @@ export default function ControlPanel({
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef(null);
 
-  const needsSource = ['bfs', 'dfs', 'dijkstra', 'bellman_ford', 'prim', 'hamilton', 'auto_sp'].includes(
-    algorithmId
-  );
-  const needsTarget = ['bfs', 'dfs', 'dijkstra', 'bellman_ford', 'auto_sp'].includes(algorithmId);
-  const showDfsMode = algorithmId === 'dfs';
-  const targetRequired = showDfsMode && params.dfsMode === 'path';
-  const targetLabel = targetRequired ? 'Đỉnh đích (t, bắt buộc)' : 'Đỉnh đích (t, tùy chọn)';
-  const targetPlaceholder = targetRequired ? 'Chọn đỉnh đích' : 'Trống = duyệt';
+  const taskCategory = getTaskCategory(algorithmId, params);
+  const activeCategory = getCategoryConfig(taskCategory);
+  const selectedAlgorithmId = activeCategory.algorithms.some((item) => item.id === algorithmId)
+    ? algorithmId
+    : activeCategory.defaultAlgorithmId;
+  const { needsSource, needsTarget } = getAlgorithmInputRequirements(selectedAlgorithmId, params);
+  const isCycleSourceOptional = taskCategory === 'cycle' && selectedAlgorithmId === 'dfs';
+  const sourceLabel = isCycleSourceOptional ? 'Đỉnh bắt đầu (tùy chọn)' : 'Đỉnh nguồn (s)';
+  const sourceOptionalPlaceholder = 'Trống = Toàn đồ thị';
+  const targetLabel = 'Đỉnh đích (t, tùy chọn)';
+  const targetPlaceholder = 'Trống = duyệt';
+
+  const applySelection = (nextAlgorithmId, nextParams) => {
+    if (onAlgorithmSelectionChange) {
+      onAlgorithmSelectionChange(nextAlgorithmId, nextParams);
+      return;
+    }
+    onAlgorithmChange?.(nextAlgorithmId);
+    onParamsChange?.(nextParams);
+  };
+
+  const handleParamsUpdate = (nextParams) => {
+    if (taskCategory === 'path' && selectedAlgorithmId === 'dfs') {
+      onParamsChange?.({
+        ...nextParams,
+        dfsMode: hasTargetValue(nextParams.target) ? 'path' : 'traversal',
+      });
+      return;
+    }
+    onParamsChange?.(nextParams);
+  };
 
   const isLargeMode = Boolean(largeGraph);
   const isConfigLocked = Boolean(largeGraph && !largeGraph.hasLocalFile);
 
   const report = graph?.normalizationReport;
   const activeLabels = displayLabels ?? graph?.displayLabels ?? null;
-  const hasDisplayLabels = Boolean(!isLargeMode && activeLabels && graph?.n > 0);
-  const vertexIds = hasDisplayLabels
-    ? Array.from({ length: graph.n }, (_, idx) => idx + 1)
-    : [];
+  const vertexOptions = useMemo(() => {
+    if (isLargeMode || !graph?.n || graph.n < 1) return [];
+    return Array.from({ length: graph.n }, (_, idx) => {
+      const id = idx + 1;
+      return {
+        value: id,
+        label: formatVertexLabel(id, activeLabels),
+      };
+    });
+  }, [isLargeMode, graph?.n, activeLabels]);
   const isDirty =
     Boolean(!isLargeMode && !layoutPending && graph) && rawInput !== graph.rawInput;
   const normalizationText = !isLargeMode ? formatNormalizationNotice(report) : '';
@@ -101,16 +141,6 @@ export default function ControlPanel({
       onSelectUploadFile?.(dropped);
     }
   };
-
-  const autoResolvedTarget =
-    graph ||
-    (largeGraph
-      ? {
-          weighted: largeGraph.weighted,
-          hasNegativeEdge: Boolean(largeGraph.hasNegativeEdge),
-          edges: [],
-        }
-      : null);
 
   return (
     <aside className={`panel-card control-panel ${className}`}>
@@ -289,7 +319,12 @@ export default function ControlPanel({
         )}
 
         {normalizationText && (
-          <div className="alert-box alert-info" role="status">
+          <div
+            className={`alert-box ${
+              report?.defaultedWeightCount || report?.ignoredWeightCount ? 'alert-warn' : 'alert-info'
+            }`}
+            role="status"
+          >
             {normalizationText}
           </div>
         )}
@@ -362,125 +397,79 @@ export default function ControlPanel({
           </div>
         </div>
 
-        <select
-          aria-label="Chọn thuật toán"
-          value={algorithmId}
-          onChange={(e) => onAlgorithmChange(e.target.value)}
-        >
-          <option value="auto_sp">{VI.algorithms.auto_sp}</option>
-          <option value="bfs">{VI.algorithms.bfs}</option>
-          <option value="dfs">{VI.algorithms.dfs}</option>
-          <option value="dijkstra">{VI.algorithms.dijkstra}</option>
-          <option value="bellman_ford">{VI.algorithms.bellman_ford}</option>
-          <option value="floyd_warshall">{VI.algorithms.floyd_warshall}</option>
-          <option value="kruskal">{VI.algorithms.kruskal}</option>
-          <option value="prim">{VI.algorithms.prim}</option>
-          <option value="hamilton">{VI.algorithms.hamilton}</option>
-        </select>
+        <label className="field-label">
+          Bài toán
+          <select
+            aria-label="Chọn bài toán"
+            value={taskCategory}
+            onChange={(e) => {
+              const next = getSelectionForCategory(e.target.value, params, {
+                defaultSource: isLargeMode ? (largeGraph?.firstVertexLabel || '1') : 1,
+              });
+              applySelection(next.algorithmId, next.params);
+            }}
+          >
+            {ALGORITHM_CATEGORIES.map((category) => (
+              <option key={category.id} value={category.id}>
+                {category.label}
+              </option>
+            ))}
+          </select>
+        </label>
 
-        {algorithmId === 'auto_sp' && autoResolvedTarget && (
-          <div className="auto-algo-badge" role="status" aria-live="polite">
-            <span>Tự động chọn:</span>
-            <strong>{VI.algorithms[resolveAlgorithmId('auto_sp', autoResolvedTarget)]}</strong>
-          </div>
-        )}
+        <label className="field-label">
+          Thuật toán
+          <select
+            aria-label="Chọn thuật toán"
+            value={selectedAlgorithmId}
+            onChange={(e) => {
+              const next = getSelectionForAlgorithmInCategory(
+                taskCategory,
+                e.target.value,
+                params
+              );
+              applySelection(next.algorithmId, next.params);
+            }}
+          >
+            {activeCategory.algorithms.map((algo) => (
+              <option key={algo.id} value={algo.id}>
+                {algo.label}
+              </option>
+            ))}
+          </select>
+        </label>
 
-        {showDfsMode && (
-          <label className="field-label">
-            Chế độ DFS
-            <select
-              value={params.dfsMode || 'cycle'}
-              onChange={(e) => onParamsChange({ ...params, dfsMode: e.target.value })}
-            >
-              <option value="cycle">Tìm chu trình</option>
-              <option value="path">Tìm 1 đường đi a → b</option>
-              <option value="traversal">Duyệt DFS từ nguồn</option>
-            </select>
-          </label>
-        )}
-
-        {((needsSource && !(showDfsMode && params.dfsMode === 'cycle')) ||
-          (needsTarget && !(showDfsMode && params.dfsMode !== 'path'))) && (
-          <div className="row-2">
-            {needsSource && !(showDfsMode && params.dfsMode === 'cycle') && (
-              <label className="field-label">
-                Đỉnh nguồn (s)
-                {isLargeMode ? (
-                  <input
-                    type="text"
-                    placeholder="VD: 1 hoặc tên đỉnh"
-                    value={params.source ?? '1'}
-                    onChange={(e) => onParamsChange({ ...params, source: e.target.value })}
-                  />
-                ) : hasDisplayLabels ? (
-                  <select
-                    aria-label="Đỉnh nguồn (s)"
-                    value={String(params.source ?? 1)}
-                    onChange={(e) => onParamsChange({ ...params, source: Number(e.target.value) })}
-                  >
-                    {vertexIds.map((id) => (
-                      <option key={id} value={String(id)}>
-                        {formatVertexLabel(id, activeLabels)}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    type="number"
-                    min={1}
-                    max={graph?.n || 200}
-                    value={params.source ?? 1}
-                    onChange={(e) => onParamsChange({ ...params, source: e.target.value })}
-                  />
-                )}
-              </label>
+        {(needsSource || needsTarget) && (
+          <div className={needsSource && needsTarget ? 'row-2' : undefined}>
+            {needsSource && (
+              <VertexCombobox
+                label={sourceLabel}
+                value={isCycleSourceOptional ? (params.source ?? '') : (params.source ?? (isLargeMode ? '1' : 1))}
+                onChange={(nextSource) => handleParamsUpdate({ ...params, source: nextSource })}
+                options={isLargeMode ? null : vertexOptions}
+                emptyOption={
+                  isCycleSourceOptional ? { value: '', label: 'Toàn đồ thị' } : null
+                }
+                placeholder={
+                  isCycleSourceOptional ? sourceOptionalPlaceholder : 'Chọn hoặc tìm đỉnh'
+                }
+                remoteKey={isLargeMode ? largeGraph?.id : null}
+                onFetchSuggestions={isLargeMode ? onSearchLargeVertices : null}
+                disabled={uploadingFile}
+              />
             )}
-            {needsTarget && (!showDfsMode || targetRequired) && (
-              <label className="field-label">
-                {targetLabel}
-                {isLargeMode ? (
-                  <input
-                    type="text"
-                    required={targetRequired}
-                    placeholder={targetRequired ? 'Nhập đỉnh đích' : targetPlaceholder}
-                    value={params.target ?? ''}
-                    onChange={(e) => onParamsChange({ ...params, target: e.target.value })}
-                  />
-                ) : hasDisplayLabels ? (
-                  <select
-                    aria-label={targetLabel}
-                    required={targetRequired}
-                    value={
-                      params.target === undefined || params.target === null || params.target === ''
-                        ? ''
-                        : String(params.target)
-                    }
-                    onChange={(e) =>
-                      onParamsChange({
-                        ...params,
-                        target: e.target.value === '' ? '' : Number(e.target.value),
-                      })
-                    }
-                  >
-                    <option value="">{targetPlaceholder}</option>
-                    {vertexIds.map((id) => (
-                      <option key={id} value={String(id)}>
-                        {formatVertexLabel(id, activeLabels)}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    type="number"
-                    min={1}
-                    max={graph?.n || 200}
-                    required={targetRequired}
-                    placeholder={targetRequired ? 'Nhập đỉnh đích' : targetPlaceholder}
-                    value={params.target ?? ''}
-                    onChange={(e) => onParamsChange({ ...params, target: e.target.value })}
-                  />
-                )}
-              </label>
+            {needsTarget && (
+              <VertexCombobox
+                label={targetLabel}
+                value={params.target ?? ''}
+                onChange={(nextTarget) => handleParamsUpdate({ ...params, target: nextTarget })}
+                options={isLargeMode ? null : vertexOptions}
+                emptyOption={{ value: '', label: targetPlaceholder }}
+                placeholder={targetPlaceholder}
+                remoteKey={isLargeMode ? largeGraph?.id : null}
+                onFetchSuggestions={isLargeMode ? onSearchLargeVertices : null}
+                disabled={uploadingFile}
+              />
             )}
           </div>
         )}

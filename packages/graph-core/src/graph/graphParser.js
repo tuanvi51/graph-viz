@@ -3,6 +3,17 @@ import { formatWeightUnits, parseStrictInt, parseWeightUnits } from './fixedPoin
 
 let edgeSequence = 0;
 
+export function normalizeVertexLabel(value, preserveCase = false) {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return (preserveCase ? trimmed : trimmed.toLowerCase()) || null;
+  }
+  return null;
+}
+
 /**
  * Tạo ID cạnh duy nhất độc lập với số dòng và trọng số.
  * @returns {string}

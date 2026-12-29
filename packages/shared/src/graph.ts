@@ -18,8 +18,19 @@ export const graphIdParamSchema = z.object({
   id: z.string().uuid('ID đồ thị không hợp lệ'),
 });
 
+export const listGraphVerticesQuerySchema = z.object({
+  q: z.string().trim().max(120).optional().default(''),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+
 export type CreateGraphInput = z.infer<typeof createGraphSchema>;
 export type ListGraphsQuery = z.infer<typeof listGraphsQuerySchema>;
+export type ListGraphVerticesQuery = z.infer<typeof listGraphVerticesQuerySchema>;
+
+export interface GraphVertexSuggestionDto {
+  id: number;
+  label: string;
+}
 
 export interface UserGraphSummaryDto {
   id: string;

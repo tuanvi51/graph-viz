@@ -11,13 +11,16 @@ export const dfsAlgorithm = {
     if (!graph || graph.n < 1) {
       return { ok: false, reasonKey: 'err.empty_graph' };
     }
-    const hasSource = params.source !== undefined && params.source !== null && params.source !== '';
+    const hasSource =
+      params.source !== undefined &&
+      params.source !== null &&
+      String(params.source).trim() !== '';
     const hasTarget = String(params.target ?? '').trim() !== '';
     const mode = params.dfsMode || (hasTarget ? 'path' : 'cycle');
     if (mode === 'path' && !hasTarget) {
       return { ok: false, reasonKey: 'err.dfs_target_required' };
     }
-    if (mode !== 'cycle') {
+    if (mode !== 'cycle' || hasSource) {
       const source = hasSource ? Number(params.source) : 1;
       if (!Number.isInteger(source) || source < 1 || source > graph.n) {
         return { ok: false, reasonKey: 'err.invalid_vertex', reasonParams: { n: graph.n } };
@@ -34,7 +37,10 @@ export const dfsAlgorithm = {
 
   *run(graph, params = {}, context = {}) {
     const n = graph.n;
-    const hasSource = params.source !== undefined && params.source !== null && params.source !== '';
+    const hasSource =
+      params.source !== undefined &&
+      params.source !== null &&
+      String(params.source).trim() !== '';
     const hasTarget = String(params.target ?? '').trim() !== '';
     const mode = params.dfsMode || (hasTarget ? 'path' : 'cycle');
     const source = hasSource ? Number(params.source) : 1;
@@ -72,9 +78,10 @@ export const dfsAlgorithm = {
     const parentEdgeId = new Array(n + 1).fill(null);
     const order = [];
 
-    const startList = mode === 'cycle'
-      ? Array.from({ length: n }, (_, idx) => idx + 1)
-      : [source];
+    const startList =
+      mode === 'cycle' && !hasSource
+        ? Array.from({ length: n }, (_, idx) => idx + 1)
+        : [source];
 
     let ops = 0;
 
@@ -249,7 +256,7 @@ export const dfsAlgorithm = {
           return {
             status: 'FOUND',
             algorithmId: 'dfs',
-            params: { dfsMode: 'cycle' },
+            params: hasSource ? { dfsMode: 'cycle', source } : { dfsMode: 'cycle' },
             edgeCountAfterDedup: graph.edges.length,
             hasCycle: true,
             cycleVertices,
@@ -285,12 +292,14 @@ export const dfsAlgorithm = {
       return {
         status: 'NO_SOLUTION',
         algorithmId: 'dfs',
-        params: { dfsMode: 'cycle' },
+        params: hasSource ? { dfsMode: 'cycle', source } : { dfsMode: 'cycle' },
         edgeCountAfterDedup: graph.edges.length,
         hasCycle: false,
         visitedVertices: order,
         summaryKey: 'dfs.summary_no_cycle',
-        summaryParams: { n },
+        summaryParams: hasSource
+          ? { n, source, visitedCount: order.length }
+          : { n },
         complexity: 'O(n + m)',
         focusResult: false,
       };
@@ -303,6 +312,12 @@ export const dfsAlgorithm = {
       edgeCountAfterDedup: graph.edges.length,
       order,
       visitedVertices: order,
+      parentTree: {
+        n,
+        source,
+        parentVertex: Array.from(parentVertex),
+        parentEdgeIds: parentEdgeId,
+      },
       summaryKey: 'dfs.summary_traversal',
       summaryParams: {
         source,

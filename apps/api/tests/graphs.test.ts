@@ -408,7 +408,7 @@ describe('Health & Graphs API', () => {
     expect(repair.body.data.graph).toMatchObject({ graphBlobId: blob.id, inputAvailable: true });
     const restored = await request(ctx.app).get(url).set('Authorization', `Bearer ${ownerToken}`);
     expect(restored.body.data.graph).toMatchObject({
-      id: graph.id, title: 'Original', inputAvailable: true, displayLabels: { 1: 'A', 2: 'B', 3: 'C' },
+      id: graph.id, title: 'Original', inputAvailable: true, displayLabels: { 1: 'a', 2: 'b', 3: 'c' },
     });
     expect((await request(ctx.app).get(url).set('Authorization', `Bearer ${uploaderToken}`)).status).toBe(403);
   });
@@ -448,7 +448,7 @@ describe('Health & Graphs API', () => {
       expect(saved.graphBlobId).toBe(original.graphBlobId);
       expect(deleteFile).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^blobs\//));
       const reopened = await service.getGraphById(owner.id, saved.id);
-      expect(reopened.displayLabels).toEqual({ 1: 'A', 2: 'B' });
+      expect(reopened.displayLabels).toEqual({ 1: 'a', 2: 'b' });
     } finally {
       deleteFile.mockRestore();
     }
@@ -512,12 +512,12 @@ describe('Health & Graphs API', () => {
       .get(`/api/v1/graphs/${saved.id}`)
       .set('Authorization', `Bearer ${token}`);
     expect(detailRes.status).toBe(200);
-    expect(detailRes.body.data.graph.firstVertexLabel).toBe('HaNoi');
-    expect(detailRes.body.data.graph.rawInput).toBe('HaNoi HaiPhong 100\nHaiPhong QuangNinh 50');
+    expect(detailRes.body.data.graph.firstVertexLabel).toBe('haiphong');
+    expect(detailRes.body.data.graph.rawInput).toBe('haiphong quangninh 50\nhanoi haiphong 100');
     expect(detailRes.body.data.graph.displayLabels).toEqual({
-      1: 'HaNoi',
-      2: 'HaiPhong',
-      3: 'QuangNinh',
+      1: 'haiphong',
+      2: 'hanoi',
+      3: 'quangninh',
     });
 
     const listRes = await request(ctx.app)
@@ -541,7 +541,7 @@ describe('Health & Graphs API', () => {
       .get(`/api/v1/graphs/${isolatedSave.body.data.graph.id}`)
       .set('Authorization', `Bearer ${token}`);
     expect(isoDetail.status).toBe(200);
-    expect(isoDetail.body.data.graph.rawInput).toContain('CoLap');
+    expect(isoDetail.body.data.graph.rawInput).toContain('colap');
   });
 
   it('resolves string/0-indexed/large-numeric vertex labels in Jobs & Floyd pair queries and rejects all invalid/inapplicable job exceptions', async () => {
@@ -608,7 +608,7 @@ describe('Health & Graphs API', () => {
       .set('Authorization', `Bearer ${token}`);
     expect(pairOk.status).toBe(200);
     expect(pairOk.body.data.pair.costLabel).toBe('180');
-    expect(pairOk.body.data.pair.pathVerticesLabeled).toEqual(['HaNoi', '20215001', 'QuangNinh']);
+    expect(pairOk.body.data.pair.pathVerticesLabeled).toEqual(['hanoi', '20215001', 'quangninh']);
 
     const pairLargeCode = await request(ctx.app)
       .get(`/api/v1/jobs/${fwDone.id}/pair?u=20215001&v=QuangNinh`)

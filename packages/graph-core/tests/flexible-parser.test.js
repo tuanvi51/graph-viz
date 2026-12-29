@@ -24,11 +24,30 @@ describe('Flexible Graph Input Parser (Client & Server Unified Reader)', () => {
     expect(res.graph.n).toBe(3);
     expect(res.graph.edges).toHaveLength(2);
     expect(res.displayLabels).toEqual({
-      1: 'HaNoi',
-      2: 'HaiPhong',
-      3: 'QuangNinh',
+      1: 'haiphong',
+      2: 'hanoi',
+      3: 'quangninh',
     });
-    expect(res.labelMap).toEqual([null, 'HaNoi', 'HaiPhong', 'QuangNinh']);
+    expect(res.labelMap).toEqual([null, 'haiphong', 'hanoi', 'quangninh']);
+  });
+
+  it.each([
+    ['TXT_EDGE_LIST', 'HÀ_NỘI HUẾ\nhà_nội huế\nHuế ĐÀ_NẴNG'],
+    ['CSV', 'u,v\nHÀ_NỘI,HUẾ\nhà_nội,huế\nHuế,ĐÀ_NẴNG'],
+    ['JSON', JSON.stringify({
+      vertices: ['HÀ_NỘI', 'hà_nội', 'CÔ_LẬP', 'cô_lập'],
+      edges: [['HÀ_NỘI', 'HUẾ'], ['hà_nội', 'huế'], ['Huế', 'ĐÀ_NẴNG']],
+    })],
+  ])('maps case variants to the same vertex in %s on both input paths', async (inputFormat, rawInput) => {
+    const labelMap = inputFormat === 'JSON'
+      ? [null, 'cô_lập', 'huế', 'hà_nội', 'đà_nẵng']
+      : [null, 'huế', 'hà_nội', 'đà_nẵng'];
+    const options = { directed: true, maxVertices: labelMap.length - 1 };
+    const typed = parseFlexibleGraphInput(rawInput, options);
+    const uploaded = await parseGraphStream(rawInput, { ...options, inputFormat });
+    expect(typed).toMatchObject({ ok: true, labelMap, graph: { n: labelMap.length - 1 } });
+    expect(typed.graph.edges).toHaveLength(2);
+    expect(uploaded).toMatchObject({ ok: true, labelMap, graphHash: typed.graphHash });
   });
 
   it('auto-maps 0-indexed integer vertices without a manual zeroIndexed checkbox', () => {
@@ -41,6 +60,14 @@ describe('Flexible Graph Input Parser (Client & Server Unified Reader)', () => {
     expect(res.hasCustomLabels).toBe(true);
     expect(res.graph.n).toBe(3);
     expect(res.displayLabels).toEqual({ 1: '0', 2: '1', 3: '2' });
+  });
+
+  it('keeps the original vertex IDs when reopening a saved graph with a legacy label map', () => {
+    const raw = 'HaNoi HaiPhong\nHanoi HaNoi';
+    const saved = parseFlexibleGraphInput(raw, { directed: true, preserveVertexLabelCase: true });
+    expect(saved.labelMap).toEqual([null, 'HaNoi', 'HaiPhong', 'Hanoi']);
+    expect(saved.canonicalText).toBe('3 2\n1 2\n3 1');
+    expect(parseFlexibleGraphInput(raw, { directed: true }).labelMap).toEqual([null, 'haiphong', 'hanoi']);
   });
 
   it('preserves backward-compatible n m header with isolated vertices while parsing non-matching 2-col lists as freeform edges', () => {
@@ -122,7 +149,7 @@ describe('Flexible Graph Input Parser (Client & Server Unified Reader)', () => {
     });
     expect(csvRes.ok).toBe(true);
     expect(csvRes.inputFormat).toBe('CSV');
-    expect(csvRes.displayLabels).toEqual({ 1: 'DN', 2: 'HCM', 3: 'HN' });
+    expect(csvRes.displayLabels).toEqual({ 1: 'dn', 2: 'hcm', 3: 'hn' });
 
     const jsonRes = parseFlexibleGraphInput(
       JSON.stringify({
@@ -138,7 +165,7 @@ describe('Flexible Graph Input Parser (Client & Server Unified Reader)', () => {
     expect(jsonRes.inferredWeighted).toBe(true);
     expect(jsonRes.graph.directed).toBe(true);
     expect(jsonRes.graph.weighted).toBe(true);
-    expect(jsonRes.displayLabels).toEqual({ 1: 'S', 2: 'T' });
+    expect(jsonRes.displayLabels).toEqual({ 1: 's', 2: 't' });
   });
 
   it('supports headerless labeled TXT_EDGE_LIST and flexibleWeights in parseGraphStream for large file uploads', async () => {
@@ -150,7 +177,7 @@ describe('Flexible Graph Input Parser (Client & Server Unified Reader)', () => {
     expect(txtNoHeader.ok).toBe(true);
     expect(txtNoHeader.canonicalGraph.n).toBe(3);
     expect(txtNoHeader.hasCustomLabels).toBe(true);
-    expect(txtNoHeader.labelMap).toEqual([null, 'HaNoi', 'HaiPhong', 'QuangNinh']);
+    expect(txtNoHeader.labelMap).toEqual([null, 'haiphong', 'hanoi', 'quangninh']);
 
     const csvFlex = await parseGraphStream('A,B,99\nB,C', {
       inputFormat: 'CSV',
@@ -195,19 +222,17 @@ describe('Flexible Graph Input Parser (Client & Server Unified Reader)', () => {
     expect(jsonArrayRoot.canonicalGraph.n).toBe(2);
   });
 
-  it('rejects negative self-loops across TXT, CSV, and JSON when weighted=true while allowing non-negative self-loops', () => {
-    expect(
-      parseFlexibleGraphInput('A A -5\nA B 2', { directed: true, weighted: true }).ok
-    ).toBe(false);
-    expect(
-      parseFlexibleGraphInput('A,A,-2\nA,B,2', { directed: true, weighted: true }).ok
-    ).toBe(false);
-    expect(
-      parseFlexibleGraphInput('{"weighted":true,"edges":[["A","A",-1],["A","B",2]]}', {
-        directed: true,
-        weighted: true,
-      }).ok
-    ).toBe(false);
+  it('rejects negative self-loops across TXT, CSV, and JSON when weighted=true while allowing non-negative self-loops', async () => {
+    const options = { directed: true, weighted: true };
+    for (const [inputFormat, rawInput] of [
+      ['TXT_EDGE_LIST', 'A a -5\nA B 2'],
+      ['CSV', 'A,a,-2\nA,B,2'],
+      ['JSON', '{"weighted":true,"edges":[["A","a",-1],["A","B",2]]}'],
+    ]) {
+      const error = { ok: false, error: { reason: 'Không hỗ trợ cạnh khuyên âm.' } };
+      expect(parseFlexibleGraphInput(rawInput, options)).toMatchObject(error);
+      expect(await parseGraphStream(rawInput, { ...options, inputFormat })).toMatchObject(error);
+    }
     expect(
       parseFlexibleGraphInput('2 2\n1 1 -3\n1 2 4', { directed: true, weighted: true }).ok
     ).toBe(false);
@@ -289,7 +314,7 @@ describe('Flexible Graph Input Parser (Client & Server Unified Reader)', () => {
     expect(parsedNodes.graph.n).toBe(3);
     expect(parsedNodes.graph.directed).toBe(false);
     expect(parsedNodes.graph.weighted).toBe(false);
-    expect(parsedNodes.displayLabels).toEqual({ 1: 'A', 2: 'B', 3: 'CoLap' });
+    expect(parsedNodes.displayLabels).toEqual({ 1: 'a', 2: 'b', 3: 'colap' });
   });
 
   it('generates exact (n, m) graphs for sparse, dense complete K_n, and 0-edge cases using outer directed/weighted flags', () => {

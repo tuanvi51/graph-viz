@@ -339,6 +339,26 @@ export class GraphSvgController {
     this._refreshSemanticClasses();
   }
 
+  setSelectedNode(vertexId) {
+    const id = Number(vertexId);
+    if (
+      vertexId === null ||
+      vertexId === undefined ||
+      vertexId === '' ||
+      !Number.isInteger(id) ||
+      !this.graph ||
+      id < 1 ||
+      id > this.graph.n
+    ) {
+      if (this.selected?.type === 'node') {
+        this.selected = null;
+      }
+    } else {
+      this.selected = { type: 'node', id };
+    }
+    this._refreshSemanticClasses();
+  }
+
   zoomAroundClientPoint(factor, clientX, clientY) {
     const rect = this.svg.getBoundingClientRect();
     const sx = clientX ?? rect.left + rect.width / 2;

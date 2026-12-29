@@ -4,17 +4,33 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import {
   buildEffectiveAlgoParams,
   clampParamsToGraph,
+  formatDisplayMessageParams,
   formatMessageParams,
   formatVertexLabel,
   resolveVertexInput,
+  truncateVertexSequence,
 } from '../src/utils/vertexLabels.js';
 import ControlPanel from '../src/components/ControlPanel.jsx';
+import {
+  buildComboboxMenuItems,
+  filterVertexOptions,
+  matchLocalVertexOption,
+  shouldCommitHighlightedOnEnter,
+} from '../src/components/VertexCombobox.jsx';
+import {
+  getAlgorithmInputRequirements,
+  getSelectionForAlgorithmInCategory,
+  getSelectionForCategory,
+  getTaskCategory,
+} from '../src/config/algorithmCatalog.js';
 import ResultPanel, {
   buildFinalSingleSourceRows,
   cleanComplexityLabel,
 } from '../src/components/ResultPanel.jsx';
 import FloydMatrix from '../src/components/FloydMatrix.jsx';
-import CompareAlgorithmsModal from '../src/components/CompareAlgorithmsModal.jsx';
+import CompareAlgorithmsModal, {
+  buildCompareAlgoParams,
+} from '../src/components/CompareAlgorithmsModal.jsx';
 import AuthModal from '../src/components/AuthModal.jsx';
 import GraphGeneratorModal, {
   getMaxGeneratorEdges,
@@ -22,8 +38,13 @@ import GraphGeneratorModal, {
 } from '../src/components/GraphGeneratorModal.jsx';
 import SavedGraphsDrawer from '../src/components/SavedGraphsDrawer.jsx';
 import JobHistoryDrawer from '../src/components/JobHistoryDrawer.jsx';
-import GraphCanvas, { resolvePickedCanvasVertex } from '../src/components/GraphCanvas.jsx';
+import GraphCanvas, {
+  getCanvasSourceButtonLabel,
+  resolvePickedCanvasVertex,
+  resolveSyncedCanvasSourceId,
+} from '../src/components/GraphCanvas.jsx';
 import PlayerBar from '../src/components/PlayerBar.jsx';
+import { GraphSvgController } from '../src/visual/svgController.js';
 import App, { classifyUploadedFileText } from '../src/App.jsx';
 import { buildLocalArtifactPayload, exportLocalResultArtifact } from '../src/utils/clientArtifactExport.js';
 import { readFileSync } from 'node:fs';
@@ -49,6 +70,16 @@ describe('vertexLabels helpers', () => {
       resolveVertexInput('1', 4, { 1: '198', 2: '199', 3: '200', 4: '201' }).ok
     ).toBe(false);
     expect(resolveVertexInput('0', 3, { 1: '0', 2: '1', 3: '2' })).toEqual({ ok: true, id: 1 });
+
+    // Case-insensitive fallback when exact match fails, exact match wins on collision, ambiguity errors cleanly
+    expect(resolveVertexInput('n300', 2, { 1: 'N001', 2: 'N300' })).toEqual({ ok: true, id: 2 });
+    expect(resolveVertexInput('hanoi', 2, { 1: 'HaNoi', 2: 'DaNang' })).toEqual({ ok: true, id: 1 });
+    expect(resolveVertexInput('a', 2, { 1: 'a', 2: 'A' })).toEqual({ ok: true, id: 1 });
+    expect(resolveVertexInput('A', 2, { 1: 'a', 2: 'A' })).toEqual({ ok: true, id: 2 });
+    const ambiguous = resolveVertexInput('ab', 2, { 1: 'Ab', 2: 'aB' });
+    expect(ambiguous.ok).toBe(false);
+    expect(ambiguous.reason).toContain('Ab');
+    expect(ambiguous.reason).toContain('aB');
   });
 
   it('clamps out-of-range params when graph size shrinks', () => {
@@ -61,6 +92,32 @@ describe('vertexLabels helpers', () => {
       source: 1,
       target: 2,
       dfsMode: 'path',
+    });
+    // Stale dfsMode: 'cycle' while running BFS/Dijkstra must clamp source to 1, never ''
+    expect(clampParamsToGraph({ source: 5, target: 2, dfsMode: 'cycle' }, 3)).toEqual({
+      source: 1,
+      target: 2,
+      dfsMode: 'cycle',
+    });
+    expect(clampParamsToGraph({ source: 'N001', target: '', dfsMode: 'cycle' }, 3)).toEqual({
+      source: 1,
+      target: '',
+      dfsMode: 'cycle',
+    });
+    // Only explicit allowEmptySource (active DFS cycle mode) preserves/clamps source to ''
+    expect(
+      clampParamsToGraph({ source: '', target: '', dfsMode: 'cycle' }, 3, { allowEmptySource: true })
+    ).toEqual({
+      source: '',
+      target: '',
+      dfsMode: 'cycle',
+    });
+    expect(
+      clampParamsToGraph({ source: 9, target: '', dfsMode: 'cycle' }, 3, { allowEmptySource: true })
+    ).toEqual({
+      source: '',
+      target: '',
+      dfsMode: 'cycle',
     });
   });
 
@@ -85,6 +142,10 @@ describe('vertexLabels helpers', () => {
     ).toEqual({ source: 1, target: 3 });
 
     expect(buildEffectiveAlgoParams('dfs', { source: 1, target: 5, dfsMode: 'cycle' })).toEqual({
+      dfsMode: 'cycle',
+      source: 1,
+    });
+    expect(buildEffectiveAlgoParams('dfs', { source: '', target: 5, dfsMode: 'cycle' })).toEqual({
       dfsMode: 'cycle',
     });
     expect(buildEffectiveAlgoParams('dfs', { source: 2, target: 5, dfsMode: 'traversal' })).toEqual({
@@ -115,6 +176,12 @@ describe('vertexLabels helpers', () => {
       target: 'HCM',
       path: 'HN → DN → HCM',
     });
+
+    expect(truncateVertexSequence('1 → 2 → 3', 24)).toBe('1 → 2 → 3');
+    const longOrder = Array.from({ length: 100 }, (_, idx) => `N${idx + 1}`).join(' → ');
+    const truncatedParams = formatDisplayMessageParams({ source: 'N1', order: longOrder }, null, 24);
+    expect(truncatedParams.order).toContain('N24 → … (+76 đỉnh)');
+    expect(truncatedParams.order).not.toContain('N25');
   });
 });
 
@@ -147,8 +214,83 @@ describe('UI components displayLabels & validation', () => {
         user: null,
       })
     );
-    expect(html).toContain('<option value="1" selected="">HN</option>');
-    expect(html).toContain('<option value="2">HCM</option>');
+    expect(html).toContain('role="combobox"');
+    expect(html).toContain('aria-label="Đỉnh nguồn (s)"');
+    expect(html).toContain('value="HN"');
+    expect(html).toContain('aria-label="Đỉnh đích (t, tùy chọn)"');
+    expect(html).toContain('value="HCM"');
+
+    // VertexCombobox helpers: prefix-first case-insensitive filtering & unique match
+    const sampleOpts = [
+      { value: 1, label: 'HaNoi' },
+      { value: 2, label: 'HaiPhong' },
+      { value: 3, label: 'NinhBinh' },
+      { value: 4, label: 'ThanhHoa' },
+    ];
+    expect(filterVertexOptions(sampleOpts, 'ha').map((o) => o.label)).toEqual([
+      'HaNoi',
+      'HaiPhong',
+      'ThanhHoa',
+    ]);
+    expect(filterVertexOptions(sampleOpts, 'nh').map((o) => o.label)).toEqual(['NinhBinh', 'ThanhHoa']);
+    expect(matchLocalVertexOption(sampleOpts, 'hanoi')).toEqual({ value: 1, label: 'HaNoi' });
+    expect(matchLocalVertexOption(sampleOpts, 'h')).toBeNull();
+
+    // Exact match is preserved at index 0 even after >60 prefix matches
+    const manyPrefixed = Array.from({ length: 65 }, (_, i) => ({
+      value: i + 1,
+      label: `Node_1_${String(i + 1).padStart(2, '0')}`,
+    }));
+    manyPrefixed.push({ value: 66, label: 'Node_1' });
+    const filteredExact = filterVertexOptions(manyPrefixed, 'node_1', 60);
+    expect(filteredExact[0]).toEqual({ value: 66, label: 'Node_1' });
+    expect(filteredExact).toHaveLength(60);
+
+    // Typing single-letter vertex names ('T', 'D') puts vertex matches before emptyOption
+    const abcd = [
+      { value: 1, label: 'S' },
+      { value: 2, label: 'T' },
+      { value: 3, label: 'D' },
+    ];
+    const emptyOpt = { value: '', label: 'Trống = duyệt' };
+    const idleItems = buildComboboxMenuItems({ options: abcd, emptyOption: emptyOpt, query: '' });
+    expect(idleItems[0].isEmptyOption).toBe(true);
+    const typedT = buildComboboxMenuItems({ options: abcd, emptyOption: emptyOpt, query: 'T' });
+    expect(typedT[0]).toMatchObject({ value: 2, label: 'T', isEmptyOption: false });
+    const typedD = buildComboboxMenuItems({ options: abcd, emptyOption: emptyOpt, query: 'D' });
+    expect(typedD[0]).toMatchObject({ value: 3, label: 'D', isEmptyOption: false });
+
+    // Remote Enter does not commit stale highlighted item while loading or query mismatches
+    expect(
+      shouldCommitHighlightedOnEnter({
+        isRemote: true,
+        highlightedIdx: 0,
+        menuLength: 5,
+        remoteLoading: true,
+        remoteOptionsQuery: '',
+        activeQuery: 'N9999',
+      })
+    ).toBe(false);
+    expect(
+      shouldCommitHighlightedOnEnter({
+        isRemote: true,
+        highlightedIdx: 0,
+        menuLength: 5,
+        remoteLoading: false,
+        remoteOptionsQuery: 'n00',
+        activeQuery: 'N9999',
+      })
+    ).toBe(false);
+    expect(
+      shouldCommitHighlightedOnEnter({
+        isRemote: true,
+        highlightedIdx: 0,
+        menuLength: 5,
+        remoteLoading: false,
+        remoteOptionsQuery: 'n9999',
+        activeQuery: 'N9999',
+      })
+    ).toBe(true);
   });
 
   it('formats ResultPanel and FloydMatrix headers with displayLabels and renders explicit INVALID message', () => {
@@ -535,6 +677,17 @@ describe('UI components displayLabels & validation', () => {
     expect(resolvePickedCanvasVertex(2, previewGraph, true)).toBe('2450');
     expect(resolvePickedCanvasVertex(2, previewGraph, false)).toBe(2);
 
+    // 2-way source sync helpers & cycle optional start-vertex button labels
+    expect(resolveSyncedCanvasSourceId('', previewGraph)).toBeNull();
+    expect(resolveSyncedCanvasSourceId(null, previewGraph)).toBeNull();
+    expect(resolveSyncedCanvasSourceId(2, previewGraph)).toBe(2);
+    expect(resolveSyncedCanvasSourceId('1', previewGraph)).toBe(1);
+    expect(resolveSyncedCanvasSourceId('99', previewGraph)).toBeNull();
+    expect(getCanvasSourceButtonLabel({ sourceOptional: false, isCurrentSource: false })).toBe('Đặt làm Nguồn');
+    expect(getCanvasSourceButtonLabel({ sourceOptional: false, isCurrentSource: true })).toBe('✓ Nguồn');
+    expect(getCanvasSourceButtonLabel({ sourceOptional: true, isCurrentSource: false })).toBe('Đặt làm Đỉnh bắt đầu');
+    expect(getCanvasSourceButtonLabel({ sourceOptional: true, isCurrentSource: true })).toBe('✓ Đỉnh bắt đầu');
+
     const previewCanvasHtml = renderToStaticMarkup(
       React.createElement(GraphCanvas, {
         graph: previewGraph,
@@ -578,7 +731,7 @@ describe('UI components displayLabels & validation', () => {
     expect(html).not.toContain('Gợi ý:');
   });
 
-  it('includes auto_sp option and enables large-graph comparison in CompareAlgorithmsModal', () => {
+  it('limits CompareAlgorithmsModal to the 6 active algorithms and enables large-graph comparison', () => {
     const html = renderToStaticMarkup(
       React.createElement(CompareAlgorithmsModal, {
         isOpen: true,
@@ -587,7 +740,15 @@ describe('UI components displayLabels & validation', () => {
         params: { source: 1, target: 2, dfsMode: 'cycle' },
       })
     );
-    expect(html).toContain('value="auto_sp"');
+    expect(html).toContain('value="bfs"');
+    expect(html).toContain('value="dfs"');
+    expect(html).toContain('value="dijkstra"');
+    expect(html).toContain('value="kruskal"');
+    expect(html).toContain('value="prim"');
+    expect(html).toContain('value="hamilton"');
+    expect(html).not.toContain('value="auto_sp"');
+    expect(html).not.toContain('value="bellman_ford"');
+    expect(html).not.toContain('value="floyd_warshall"');
 
     const largeCompareHtml = renderToStaticMarkup(
       React.createElement(CompareAlgorithmsModal, {
@@ -608,6 +769,21 @@ describe('UI components displayLabels & validation', () => {
     expect(largeCompareHtml).toContain('Big Benchmark');
     expect(largeCompareHtml).toContain('20.000');
     expect(largeCompareHtml).not.toContain('disabled=""');
+
+    // Large graph fallback to firstVertexLabel when source is empty or hidden (prim/hamilton)
+    const offsetLarge = { id: 'lg-0', firstVertexLabel: '0' };
+    expect(
+      buildCompareAlgoParams('bfs', { source: '', target: '' }, { dfsMode: 'cycle', isLargeMode: true, largeGraph: offsetLarge })
+    ).toEqual({ source: '0' });
+    expect(
+      buildCompareAlgoParams('prim', { source: '5', target: '' }, { dfsMode: 'cycle', isLargeMode: true, largeGraph: offsetLarge })
+    ).toEqual({ source: '0' });
+    expect(
+      buildCompareAlgoParams('dfs', { source: '', target: '' }, { dfsMode: 'cycle', isLargeMode: true, largeGraph: offsetLarge })
+    ).toEqual({ dfsMode: 'cycle' });
+    expect(
+      buildCompareAlgoParams('dfs', { source: '', target: '' }, { dfsMode: 'traversal', isLargeMode: true, largeGraph: offsetLarge })
+    ).toEqual({ dfsMode: 'traversal', source: '0' });
   });
 
   it('simplifies SavedGraphsDrawer to a single Mở đồ thị button without Hash and streamlines GraphGeneratorModal to (n, m) inheriting outer directed/weighted flags', () => {
@@ -672,7 +848,7 @@ describe('UI components displayLabels & validation', () => {
       weighted: true,
     });
     expect(smallFile.mode).toBe('canvas');
-    expect(smallFile.parsed.displayLabels).toEqual({ 1: 'HN', 2: 'HP', 3: 'QN' });
+    expect(smallFile.parsed.displayLabels).toEqual({ 1: 'hn', 2: 'hp', 3: 'qn' });
 
     const manyVertsJson = JSON.stringify({
       directed: true,
@@ -846,7 +1022,9 @@ describe('UI components displayLabels & validation', () => {
         onDownloadResult: () => {},
       })
     );
-    expect(pathHtml).toContain('0.42 ms');
+    expect(pathHtml).not.toContain('0.42 ms');
+    expect(pathHtml).not.toContain('Thời gian:');
+    expect(pathHtml).toContain('O(n · m)');
     expect(pathHtml).toContain('Tải JSON');
     expect(pathHtml).not.toContain('Cạnh chuẩn hóa');
     expect(pathHtml).not.toContain('Bellman–Ford tìm được đường đi ngắn nhất');
@@ -994,41 +1172,238 @@ describe('UI components displayLabels & validation', () => {
     expect(bfUnreachableTargetHtml).not.toContain('is-purple');
     expect(bfUnreachableTargetHtml).not.toContain('Bảng khoảng cách từ nguồn');
 
-    // 7. Large graph auto_sp badge reflects hasNegativeEdge -> Bellman-Ford
-    const negLargeControlHtml = renderToStaticMarkup(
+    // 7. Two-level ControlPanel: task category filters algorithms and hides removed algorithms / cycle inputs
+    expect(getTaskCategory('bfs', { dfsMode: 'cycle' })).toBe('path');
+    expect(getTaskCategory('dfs', { dfsMode: 'cycle' })).toBe('cycle');
+    expect(getTaskCategory('dfs', { dfsMode: 'path' })).toBe('path');
+    expect(getTaskCategory('dfs', { dfsMode: 'traversal' })).toBe('path');
+    expect(getTaskCategory('hamilton', {})).toBe('cycle');
+    expect(getTaskCategory('kruskal', {})).toBe('mst');
+    expect(getTaskCategory('prim', {})).toBe('mst');
+
+    expect(getSelectionForCategory('cycle', { source: 2, target: 4 })).toEqual({
+      algorithmId: 'dfs',
+      params: { source: '', target: 4, dfsMode: 'cycle' },
+    });
+    expect(getSelectionForCategory('path', { source: '', target: '' })).toEqual({
+      algorithmId: 'bfs',
+      params: { source: 1, target: '', dfsMode: 'traversal' },
+    });
+    expect(getSelectionForAlgorithmInCategory('path', 'dfs', { source: 1, target: '' })).toEqual({
+      algorithmId: 'dfs',
+      params: { source: 1, target: '', dfsMode: 'traversal' },
+    });
+    expect(getSelectionForAlgorithmInCategory('path', 'dfs', { source: 1, target: 3 })).toEqual({
+      algorithmId: 'dfs',
+      params: { source: 1, target: 3, dfsMode: 'path' },
+    });
+    expect(getAlgorithmInputRequirements('dfs', { dfsMode: 'cycle' })).toEqual({
+      needsSource: true,
+      needsTarget: false,
+    });
+    expect(getAlgorithmInputRequirements('hamilton', {})).toEqual({
+      needsSource: false,
+      needsTarget: false,
+    });
+    expect(getAlgorithmInputRequirements('prim', {})).toEqual({
+      needsSource: false,
+      needsTarget: false,
+    });
+
+    const baseControlProps = {
+      rawInput: 'A B 2\nB C 3',
+      onRawInputChange: () => {},
+      directed: false,
+      onDirectedChange: () => {},
+      weighted: true,
+      onWeightedChange: () => {},
+      parseError: null,
+      graph: { n: 3, rawInput: 'A B 2\nB C 3', directed: false, weighted: true, edges: [] },
+      onOpenGenerator: () => {},
+      onOpenCompare: () => {},
+      onApplyInput: () => {},
+      onAlgorithmChange: () => {},
+      onParamsChange: () => {},
+      onRunSimulation: () => {},
+      onRunFast: () => {},
+      isRunning: false,
+      user: null,
+    };
+
+    const pathControlHtml = renderToStaticMarkup(
       React.createElement(ControlPanel, {
-        rawInput: '',
-        onRawInputChange: () => {},
-        directed: true,
-        onDirectedChange: () => {},
-        weighted: true,
-        onWeightedChange: () => {},
-        parseError: null,
-        graph: null,
-        largeGraph: {
-          id: 'lg-neg',
-          title: 'Neg Net',
-          vertexCount: 500,
-          edgeCount: 900,
-          directed: true,
-          weighted: true,
-          hasNegativeEdge: true,
-          hasLocalFile: false,
-        },
-        onClearLargeGraph: () => {},
-        onOpenGenerator: () => {},
-        onOpenCompare: () => {},
-        onApplyInput: () => {},
-        algorithmId: 'auto_sp',
-        onAlgorithmChange: () => {},
-        params: { source: '1', target: '500', dfsMode: 'cycle' },
-        onParamsChange: () => {},
-        onRunSimulation: () => {},
-        onRunFast: () => {},
-        isRunning: false,
-        user: { id: 'u1', name: 'Demo', email: 'demo@hust.edu.vn' },
+        ...baseControlProps,
+        algorithmId: 'dfs',
+        params: { source: 1, target: '', dfsMode: 'traversal' },
       })
     );
-    expect(negLargeControlHtml).toContain('Bellman–Ford');
+    expect(pathControlHtml).toContain('<option value="path" selected="">Tìm đường đi</option>');
+    expect(pathControlHtml).toContain('<option value="bfs">BFS</option>');
+    expect(pathControlHtml).toContain('<option value="dfs" selected="">DFS</option>');
+    expect(pathControlHtml).toContain('<option value="dijkstra">Dijkstra</option>');
+    expect(pathControlHtml).not.toContain('value="auto_sp"');
+    expect(pathControlHtml).not.toContain('value="bellman_ford"');
+    expect(pathControlHtml).not.toContain('value="floyd_warshall"');
+    expect(pathControlHtml).not.toContain('Chế độ DFS');
+    expect(pathControlHtml).toContain('Đỉnh nguồn (s)');
+    expect(pathControlHtml).toContain('Đỉnh đích (t, tùy chọn)');
+
+    const cycleControlHtml = renderToStaticMarkup(
+      React.createElement(ControlPanel, {
+        ...baseControlProps,
+        algorithmId: 'hamilton',
+        params: { source: 1, target: 3, dfsMode: 'cycle' },
+      })
+    );
+    expect(cycleControlHtml).toContain('<option value="cycle" selected="">Tìm chu trình</option>');
+    expect(cycleControlHtml).toContain('<option value="dfs">DFS</option>');
+    expect(cycleControlHtml).toContain('<option value="hamilton" selected="">Hamilton</option>');
+    expect(cycleControlHtml).not.toContain('Tìm chu trình bất kỳ');
+    expect(cycleControlHtml).not.toContain('Chu trình qua mọi đỉnh');
+    expect(cycleControlHtml).not.toContain('value="bfs"');
+    expect(cycleControlHtml).not.toContain('Đỉnh nguồn (s)');
+    expect(cycleControlHtml).not.toContain('Đỉnh bắt đầu (tùy chọn)');
+    expect(cycleControlHtml).not.toContain('Đỉnh đích (t, tùy chọn)');
+
+    const dfsCycleControlHtml = renderToStaticMarkup(
+      React.createElement(ControlPanel, {
+        ...baseControlProps,
+        algorithmId: 'dfs',
+        params: { source: '', target: 3, dfsMode: 'cycle' },
+      })
+    );
+    expect(dfsCycleControlHtml).toContain('<option value="cycle" selected="">Tìm chu trình</option>');
+    expect(dfsCycleControlHtml).toContain('<option value="dfs" selected="">DFS</option>');
+    expect(dfsCycleControlHtml).toContain('Đỉnh bắt đầu (tùy chọn)');
+    expect(dfsCycleControlHtml).toContain('Trống = Toàn đồ thị');
+    expect(dfsCycleControlHtml).not.toContain('Đỉnh đích (t, tùy chọn)');
+
+    const dfsCycleLabeledHtml = renderToStaticMarkup(
+      React.createElement(ControlPanel, {
+        ...baseControlProps,
+        displayLabels: { 1: 'A', 2: 'B', 3: 'C' },
+        algorithmId: 'dfs',
+        params: { source: '', target: '', dfsMode: 'cycle' },
+      })
+    );
+    expect(dfsCycleLabeledHtml).toContain('role="combobox"');
+    expect(dfsCycleLabeledHtml).toContain('aria-label="Đỉnh bắt đầu (tùy chọn)"');
+    expect(dfsCycleLabeledHtml).toContain('placeholder="Trống = Toàn đồ thị"');
+    expect(dfsCycleLabeledHtml).toContain('Mở danh sách gợi ý Đỉnh bắt đầu (tùy chọn)');
+
+    const mstControlHtml = renderToStaticMarkup(
+      React.createElement(ControlPanel, {
+        ...baseControlProps,
+        algorithmId: 'prim',
+        params: { source: 1, target: '', dfsMode: 'cycle' },
+      })
+    );
+    expect(mstControlHtml).toContain('<option value="mst" selected="">Cây khung nhỏ nhất</option>');
+    expect(mstControlHtml).toContain('<option value="kruskal">Kruskal</option>');
+    expect(mstControlHtml).toContain('<option value="prim" selected="">Prim</option>');
+    expect(mstControlHtml).not.toContain('Đỉnh nguồn (s)');
+    expect(mstControlHtml).not.toContain('Đỉnh đích (t, tùy chọn)');
+    const defaultedWeightHtml = renderToStaticMarkup(
+      React.createElement(ControlPanel, {
+        ...baseControlProps,
+        rawInput: 'A B\nB C 5',
+        graph: {
+          n: 3,
+          rawInput: 'A B\nB C 5',
+          directed: false,
+          weighted: true,
+          edges: [],
+          normalizationReport: { defaultedWeightCount: 1 },
+        },
+        algorithmId: 'dijkstra',
+        params: { source: 1, target: '', dfsMode: 'traversal' },
+      })
+    );
+    expect(defaultedWeightHtml).toContain('alert-warn');
+    expect(defaultedWeightHtml).toContain(
+      'Đã tự gán trọng số mặc định = 1 cho 1 cạnh thiếu trọng số.'
+    );
+
+    const longServerOrder = Array.from({ length: 300 }, (_, i) => `N${i + 1}`).join(' → ');
+    const largeServerSummaryHtml = renderToStaticMarkup(
+      React.createElement(ResultPanel, {
+        status: 'IDLE',
+        graph: null,
+        result: null,
+        simState: null,
+        isSimulating: false,
+        serverJobState: {
+          submitting: false,
+          job: {
+            id: 'job-bfs-300',
+            status: 'COMPLETED',
+            resolvedAlgorithmId: 'bfs',
+            artifactAvailable: true,
+            summaryJson: {
+              status: 'FOUND',
+              algorithmId: 'bfs',
+              complexity: 'O(n + m)',
+              summaryKey: 'bfs.summary_traversal',
+              summaryParams: { source: 'N1', order: longServerOrder, visitedCount: 300, n: 300 },
+            },
+          },
+        },
+        onDownloadResult: () => {},
+      })
+    );
+    expect(largeServerSummaryHtml).toContain('N24 → … (+276 đỉnh)');
+    expect(largeServerSummaryHtml).not.toContain('N25 → N26');
+
+    // Local pathVertices & cycleVertices chips cap at 32 items with +k badge
+    const longPath45 = Array.from({ length: 45 }, (_, i) => i + 1);
+    const longPathHtml = renderToStaticMarkup(
+      React.createElement(ResultPanel, {
+        status: 'FOUND',
+        graph: { n: 45, edges: [] },
+        result: {
+          status: 'FOUND',
+          algorithmId: 'bfs',
+          pathVertices: longPath45,
+          hops: 44,
+          summaryKey: 'bfs.summary_path',
+          summaryParams: { source: 1, target: 45, path: longPath45.join(' → '), hops: 44 },
+        },
+        simState: null,
+        isSimulating: false,
+      })
+    );
+    expect(longPathHtml).toContain('+13 đỉnh');
+
+    const longCycle40 = [...Array.from({ length: 39 }, (_, i) => i + 1), 1];
+    const longCycleHtml = renderToStaticMarkup(
+      React.createElement(ResultPanel, {
+        status: 'FOUND',
+        graph: { n: 40, edges: [] },
+        result: {
+          status: 'FOUND',
+          algorithmId: 'dfs',
+          cycleVertices: longCycle40,
+          cycleEdgeIds: [],
+          summaryKey: 'dfs.summary_cycle',
+          summaryParams: { cycle: longCycle40.join(' → '), length: 39 },
+        },
+        simState: null,
+        isSimulating: false,
+      })
+    );
+    expect(longCycleHtml).toContain('+8 đỉnh');
+
+    // GraphSvgController.setSelectedNode(null) preserves active edge selection
+    const fakeCtrl = {
+      graph: { n: 3 },
+      selected: { type: 'edge', id: 'e_1' },
+      _refreshSemanticClasses: vi.fn(),
+    };
+    GraphSvgController.prototype.setSelectedNode.call(fakeCtrl, null);
+    expect(fakeCtrl.selected).toEqual({ type: 'edge', id: 'e_1' });
+    GraphSvgController.prototype.setSelectedNode.call(fakeCtrl, 2);
+    expect(fakeCtrl.selected).toEqual({ type: 'node', id: 2 });
+    GraphSvgController.prototype.setSelectedNode.call(fakeCtrl, null);
+    expect(fakeCtrl.selected).toBeNull();
   });
 });

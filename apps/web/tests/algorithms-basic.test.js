@@ -79,4 +79,52 @@ describe('BFS & DFS algorithms', () => {
     expect(runSync(dfsAlgorithm, graph, { dfsMode: 'traversal', source: 1 }).result.order)
       .toEqual([1, 2, 3]);
   });
+
+  it('searches only reachable vertices from source in DFS cycle mode, or full graph when source is omitted', () => {
+    const twoCycles = parseGraphInput('6 6\n1 2\n2 3\n3 1\n4 5\n5 6\n6 4', {
+      directed: false,
+      weighted: false,
+    }).graph;
+
+    const from1 = runSync(dfsAlgorithm, twoCycles, { dfsMode: 'cycle', source: 1 }).result;
+    expect(from1.hasCycle).toBe(true);
+    expect(from1.params).toEqual({ dfsMode: 'cycle', source: 1 });
+    expect(from1.cycleVertices[0]).toBe(1);
+    expect(from1.cycleVertices.every((v) => v >= 1 && v <= 3)).toBe(true);
+
+    const from4 = runSync(dfsAlgorithm, twoCycles, { dfsMode: 'cycle', source: 4 }).result;
+    expect(from4.hasCycle).toBe(true);
+    expect(from4.params).toEqual({ dfsMode: 'cycle', source: 4 });
+    expect(from4.cycleVertices[0]).toBe(4);
+    expect(from4.cycleVertices.every((v) => v >= 4 && v <= 6)).toBe(true);
+
+    // Directed DAG A05: starting from vertex 2 stops after 2->4->5 without jumping to 1 or 3
+    const a05 = parseGraphInput('5 5\n1 2\n1 3\n2 4\n3 4\n4 5', {
+      directed: true,
+      weighted: false,
+    }).graph;
+    const from2Only = runSync(dfsAlgorithm, a05, { dfsMode: 'cycle', source: 2 }).result;
+    expect(from2Only.hasCycle).toBe(false);
+    expect(from2Only.visitedVertices).toEqual([2, 4, 5]);
+    expect(from2Only.summaryParams).toEqual({ n: 5, source: 2, visitedCount: 3 });
+
+    // Directed graph with cycle only in 1<->3 (unreachable from 2):
+    // source=2 finds no cycle, empty source scans whole graph and finds 1->3->1
+    const partialCycle = parseGraphInput('4 4\n1 2\n1 3\n3 1\n2 4', {
+      directed: true,
+      weighted: false,
+    }).graph;
+    const from2Partial = runSync(dfsAlgorithm, partialCycle, { dfsMode: 'cycle', source: 2 }).result;
+    expect(from2Partial.hasCycle).toBe(false);
+    expect(from2Partial.visitedVertices).toEqual([2, 4]);
+
+    const fullGraphPartial = runSync(dfsAlgorithm, partialCycle, { dfsMode: 'cycle', source: '' }).result;
+    expect(fullGraphPartial.hasCycle).toBe(true);
+    expect(fullGraphPartial.params).toEqual({ dfsMode: 'cycle' });
+
+    expect(dfsAlgorithm.validate(twoCycles, { dfsMode: 'cycle', source: 99 })).toMatchObject({
+      ok: false,
+      reasonKey: 'err.invalid_vertex',
+    });
+  });
 });

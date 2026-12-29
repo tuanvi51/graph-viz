@@ -11,6 +11,8 @@ import {
 import {
   ERROR_CODES,
   type CreateGraphInput,
+  type GraphVertexSuggestionDto,
+  type ListGraphVerticesQuery,
   type ListGraphsQuery,
   type UserGraphDetailDto,
   type UserGraphSummaryDto,
@@ -398,6 +400,67 @@ export class GraphsService {
           }
         : {}),
       metadata: (record.metadata as Record<string, unknown> | null) ?? null,
+    };
+  }
+
+  async searchGraphVertices(
+    userId: string,
+    graphId: string,
+    query: ListGraphVerticesQuery
+  ): Promise<{ vertices: GraphVertexSuggestionDto[]; total: number }> {
+    const record = await this.repo.findUserGraphById(graphId);
+    if (!record) {
+      throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Không tìm thấy đồ thị');
+    }
+    if (record.userId !== userId) {
+      throw new AppError(403, ERROR_CODES.FORBIDDEN, 'Bạn không có quyền truy cập đồ thị này');
+    }
+
+    const total = record.graphBlob.vertexCount;
+    const limit = Math.max(1, Math.min(100, query.limit ?? 50));
+    const qLower = (query.q || '').trim().toLowerCase();
+
+    let parsedLabelMap: Array<string | null> | null = null;
+    if (record.labelMapStorageKey) {
+      try {
+        const parsed = JSON.parse(await this.storage.getText(record.labelMapStorageKey));
+        if (Array.isArray(parsed)) parsedLabelMap = parsed;
+      } catch {
+        parsedLabelMap = null;
+      }
+    }
+
+    const labelOf = (id: number) =>
+      parsedLabelMap && parsedLabelMap[id] != null ? String(parsedLabelMap[id]) : String(id);
+
+    if (!qLower) {
+      const count = Math.min(limit, total);
+      const vertices: GraphVertexSuggestionDto[] = [];
+      for (let id = 1; id <= count; id++) {
+        vertices.push({ id, label: labelOf(id) });
+      }
+      return { vertices, total };
+    }
+
+    const exactMatches: GraphVertexSuggestionDto[] = [];
+    const prefixMatches: GraphVertexSuggestionDto[] = [];
+    const containsMatches: GraphVertexSuggestionDto[] = [];
+    for (let id = 1; id <= total; id++) {
+      const label = labelOf(id);
+      const lower = label.toLowerCase();
+      if (lower === qLower) {
+        exactMatches.push({ id, label });
+        if (exactMatches.length >= limit) break;
+      } else if (prefixMatches.length < limit && lower.startsWith(qLower)) {
+        prefixMatches.push({ id, label });
+      } else if (containsMatches.length < limit && lower.includes(qLower)) {
+        containsMatches.push({ id, label });
+      }
+    }
+
+    return {
+      vertices: [...exactMatches, ...prefixMatches, ...containsMatches].slice(0, limit),
+      total,
     };
   }
 

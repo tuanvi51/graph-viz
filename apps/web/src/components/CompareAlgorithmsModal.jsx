@@ -1,17 +1,40 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ALGORITHM_REGISTRY } from '@prj/graph-core/algorithms';
+import { COMPARE_ALGORITHM_IDS } from '../config/algorithmCatalog.js';
 import { ComparisonClient } from '../engine/comparisonClient.js';
 import { cancelServerJob, createServerJob, getServerJob } from '../services/jobService.js';
 import { VI, formatMessage } from '../config/vi.js';
 import {
   buildEffectiveAlgoParams,
-  formatMessageParams,
+  formatDisplayMessageParams,
   formatVertexLabel,
 } from '../utils/vertexLabels.js';
 import { useModalDialog } from '../utils/useModalDialog.js';
 
-const COMPARE_ALGORITHM_IDS = ['auto_sp', ...Object.keys(ALGORITHM_REGISTRY)];
 const TERMINAL_JOB_STATUSES = new Set(['COMPLETED', 'FAILED', 'TIMEOUT', 'CANCELLED']);
+
+export function buildCompareAlgoParams(
+  algoId,
+  params = {},
+  { dfsMode = 'cycle', isLargeMode = false, largeGraph = null } = {}
+) {
+  const base = algoId === 'dfs' ? { ...params, dfsMode } : { ...params };
+  const hasSource =
+    base.source !== undefined && base.source !== null && String(base.source).trim() !== '';
+  const fallbackSource = isLargeMode ? (largeGraph?.firstVertexLabel || '1') : 1;
+
+  if (algoId === 'prim' || algoId === 'hamilton') {
+    base.source = fallbackSource;
+  } else if (
+    isLargeMode &&
+    !hasSource &&
+    algoId !== 'kruskal' &&
+    !(algoId === 'dfs' && dfsMode === 'cycle')
+  ) {
+    base.source = fallbackSource;
+  }
+
+  return buildEffectiveAlgoParams(algoId, base);
+}
 
 async function waitForJobCompletion(jobId, shouldStop) {
   let current = await getServerJob(jobId);
@@ -61,8 +84,8 @@ export default function CompareAlgorithmsModal({
   ensureLargeGraphUploaded,
   params,
 }) {
-  const [algoA, setAlgoA] = useState('dijkstra');
-  const [algoB, setAlgoB] = useState('bellman_ford');
+  const [algoA, setAlgoA] = useState('bfs');
+  const [algoB, setAlgoB] = useState('dijkstra');
   const hasTarget =
     params?.target !== undefined && params?.target !== null && String(params.target).trim() !== '';
   const [dfsMode, setDfsMode] = useState(() =>
@@ -132,14 +155,8 @@ export default function CompareAlgorithmsModal({
     setComparison(null);
     setError('');
 
-    const paramsA = buildEffectiveAlgoParams(
-      algoA,
-      algoA === 'dfs' ? { ...params, dfsMode } : params
-    );
-    const paramsB = buildEffectiveAlgoParams(
-      algoB,
-      algoB === 'dfs' ? { ...params, dfsMode } : params
-    );
+    const paramsA = buildCompareAlgoParams(algoA, params, { dfsMode, isLargeMode, largeGraph });
+    const paramsB = buildCompareAlgoParams(algoB, params, { dfsMode, isLargeMode, largeGraph });
 
     try {
       if (isLargeMode) {
@@ -239,7 +256,7 @@ export default function CompareAlgorithmsModal({
     const summaryText = res?.summaryKey
       ? formatMessage(
           res.summaryKey,
-          displayLabels ? formatMessageParams(res.summaryParams, displayLabels) : res.summaryParams
+          formatDisplayMessageParams(res.summaryParams, displayLabels)
         )
       : null;
     const resolvedSuffix =
@@ -250,10 +267,7 @@ export default function CompareAlgorithmsModal({
       <div className={`result-summary status-${res.status}`} style={{ minWidth: 0 }}>
         <div className="row-wrap" style={{ justifyContent: 'space-between' }}>
           <span className="mini-tag">{slotLabel}</span>
-          <span className="row-wrap" style={{ gap: 5 }}>
-            {res.cacheHit && <span className="job-pill job-pill-CACHE">Cache Hit</span>}
-            <span className="meta-chip">{res.computeMs} ms</span>
-          </span>
+          {res.cacheHit && <span className="job-pill job-pill-CACHE">Cache Hit</span>}
         </div>
         <div style={{ fontWeight: 700, fontSize: '0.95rem', color: '#0f172a' }}>
           {(VI.algorithms[algoId] || algoId) + resolvedSuffix}
@@ -280,12 +294,17 @@ export default function CompareAlgorithmsModal({
         )}
         {res.pathVertices && res.pathVertices.length > 0 && (
           <div className="path-strip" style={{ fontSize: '0.81rem' }}>
-            {res.pathVertices.map((v, idx) => (
+            {res.pathVertices.slice(0, 24).map((v, idx) => (
               <React.Fragment key={`cmp-${idx}-${v}`}>
                 {idx > 0 && <span style={{ color: '#64748b', fontWeight: 700 }}>→</span>}
                 <span className="vertex-chip is-green">{formatVertexLabel(v, displayLabels)}</span>
               </React.Fragment>
             ))}
+            {res.pathVertices.length > 24 && (
+              <span className="meta-chip">
+                +{(res.pathVertices.length - 24).toLocaleString('vi-VN')} đỉnh
+              </span>
+            )}
           </div>
         )}
         {summaryText && <div style={{ fontSize: '0.82rem', color: '#334155' }}>{summaryText}</div>}
@@ -324,7 +343,7 @@ export default function CompareAlgorithmsModal({
               So sánh 2 thuật toán song song
             </h2>
             <p className="pro-modal-subtitle">
-              Đối chiếu kết quả, độ phức tạp và thời gian thực thi trên cùng đồ thị hiện tại.
+              Đối chiếu kết quả và độ phức tạp trên cùng đồ thị hiện tại.
             </p>
           </div>
           <button type="button" className="icon-btn" disabled={running} onClick={onClose} aria-label="Đóng">

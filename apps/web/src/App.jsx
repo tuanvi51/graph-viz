@@ -1,6 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LIMITS } from './config/limits.js';
 import { VI } from './config/vi.js';
+import {
+  getAlgorithmInputRequirements,
+  getTaskCategory,
+  hasTargetValue,
+} from './config/algorithmCatalog.js';
 import { PRESETS } from './data/presets.js';
 import { LayoutClient } from './visual/layoutClient.js';
 import { parseFlexibleGraphInput } from '@prj/graph-core/flexibleParser';
@@ -22,7 +27,11 @@ import GraphGeneratorModal from './components/GraphGeneratorModal.jsx';
 import CompareAlgorithmsModal from './components/CompareAlgorithmsModal.jsx';
 import { setSessionExpiredListener } from './services/apiClient.js';
 import { logoutAccount, tryRestoreSession } from './services/authService.js';
-import { saveUserGraph, uploadUserGraphFile } from './services/graphService.js';
+import {
+  saveUserGraph,
+  searchUserGraphVertices,
+  uploadUserGraphFile,
+} from './services/graphService.js';
 import {
   cancelServerJob,
   createServerJob,
@@ -245,6 +254,7 @@ export default function App() {
   const serverRunSeqRef = useRef(0);
   const prevUserIdRef = useRef(user?.id ?? null);
   const graphRef = useRef(graph);
+  const algorithmIdRef = useRef(algorithmId);
   const paramsRef = useRef(params);
   const appliedSnapshotRef = useRef({
     rawInput: INITIAL_PRESET.rawInput,
@@ -253,6 +263,7 @@ export default function App() {
   });
 
   graphRef.current = graph;
+  algorithmIdRef.current = algorithmId;
   paramsRef.current = params;
 
   const stopServerSubscription = useCallback(() => {
@@ -361,6 +372,8 @@ export default function App() {
       directed: nextDirected,
       weighted: nextWeighted,
       prevGraph: graphRef.current,
+      // Saved label maps are keyed by the original vertex IDs.
+      preserveVertexLabelCase: Boolean(displayLabelsOverride),
       ...parseOpts,
     });
     if (!parsed.ok || !parsed.graph) {
@@ -386,7 +399,15 @@ export default function App() {
     try {
       const next = await layoutClientRef.current.requestLayout(parsed.graph);
       if (id !== requestRef.current) return false;
-      const clampedParams = clampParamsToGraph(paramsRef.current, parsed.graph.n);
+      const isDfsCycleMode =
+        algorithmIdRef.current === 'dfs' && (paramsRef.current?.dfsMode || 'cycle') === 'cycle';
+      const rawClampedParams = clampParamsToGraph(paramsRef.current, parsed.graph.n, {
+        allowEmptySource: isDfsCycleMode,
+      });
+      const clampedParams =
+        rawClampedParams.dfsMode === 'path' && !hasTargetValue(rawClampedParams.target)
+          ? { ...rawClampedParams, dfsMode: 'traversal' }
+          : rawClampedParams;
       resetSimulation();
       resetServerJob();
       setActiveLargeGraph(null);
@@ -572,10 +593,12 @@ export default function App() {
       setPreviewState(null);
       setDirected(uploaded.directed);
       setWeighted(uploaded.weighted);
+      const isCycleMode =
+        algorithmIdRef.current === 'dfs' && (paramsRef.current?.dfsMode || 'cycle') === 'cycle';
       const nextParams = {
-        source: uploaded.firstVertexLabel || '1',
+        source: isCycleMode ? '' : uploaded.firstVertexLabel || '1',
         target: '',
-        dfsMode: paramsRef.current?.dfsMode || 'cycle',
+        dfsMode: isCycleMode ? 'cycle' : 'traversal',
       };
       paramsRef.current = nextParams;
       setParams(nextParams);
@@ -587,6 +610,7 @@ export default function App() {
         directed: uploaded.directed,
         weighted: uploaded.weighted,
         hasNegativeEdge: Boolean(uploaded.hasNegativeEdge),
+        firstVertexLabel: uploaded.firstVertexLabel || '1',
         localFile: file,
         needsReupload: false,
       });
@@ -628,6 +652,7 @@ export default function App() {
               directed: reuploaded.directed,
               weighted: reuploaded.weighted,
               hasNegativeEdge: Boolean(reuploaded.hasNegativeEdge),
+              firstVertexLabel: reuploaded.firstVertexLabel || '1',
               needsReupload: false,
             }
           : null
@@ -731,10 +756,12 @@ export default function App() {
     setParseError(null);
     setDirected(Boolean(detail.directed));
     setWeighted(Boolean(detail.weighted));
+    const isCycleMode =
+      algorithmIdRef.current === 'dfs' && (paramsRef.current?.dfsMode || 'cycle') === 'cycle';
     const nextParams = {
-      source: detail.firstVertexLabel || '1',
+      source: isCycleMode ? '' : detail.firstVertexLabel || '1',
       target: '',
-      dfsMode: paramsRef.current?.dfsMode || 'cycle',
+      dfsMode: isCycleMode ? 'cycle' : 'traversal',
     };
     paramsRef.current = nextParams;
     setParams(nextParams);
@@ -746,6 +773,7 @@ export default function App() {
       directed: Boolean(detail.directed),
       weighted: Boolean(detail.weighted),
       hasNegativeEdge: Boolean(detail.hasNegativeEdge),
+      firstVertexLabel: detail.firstVertexLabel || '1',
       localFile: null,
       needsReupload: false,
     });
@@ -841,7 +869,12 @@ export default function App() {
       const graphId = await ensureLargeGraphUploaded();
       if (runSeq !== serverRunSeqRef.current) return;
 
-      const effectiveParams = buildEffectiveAlgoParams(algorithmId, paramsRef.current);
+      const effectiveParams = buildEffectiveAlgoParams(
+        algorithmId,
+        algorithmId === 'hamilton' || algorithmId === 'prim'
+          ? { ...paramsRef.current, source: activeLargeGraph.firstVertexLabel || '1' }
+          : paramsRef.current
+      );
       const created = await createServerJob({
         graphId,
         algorithmId,
@@ -972,7 +1005,12 @@ export default function App() {
         result,
         graph: graphRef.current,
         algorithmId,
-        params: buildEffectiveAlgoParams(algorithmId, paramsRef.current),
+        params: buildEffectiveAlgoParams(
+          algorithmId,
+          algorithmId === 'hamilton' || algorithmId === 'prim'
+            ? { ...paramsRef.current, source: 1 }
+            : paramsRef.current
+        ),
         format,
       });
     }
@@ -1017,7 +1055,12 @@ export default function App() {
     const synced = await ensureAppliedGraph();
     if (!synced || !graphRef.current) return;
     const activeGraph = graphRef.current;
-    const effectiveParams = buildEffectiveAlgoParams(algorithmId, paramsRef.current);
+    const effectiveParams = buildEffectiveAlgoParams(
+      algorithmId,
+      algorithmId === 'hamilton' || algorithmId === 'prim'
+        ? { ...paramsRef.current, source: 1 }
+        : paramsRef.current
+    );
 
     resetServerJob();
     setIsPlaying(false);
@@ -1184,13 +1227,7 @@ export default function App() {
 
   const isAppRunning = runStatus === 'RUNNING' || layoutPending || isServerJobBusy;
 
-  const needsSource = ['bfs', 'dfs', 'dijkstra', 'bellman_ford', 'prim', 'hamilton', 'auto_sp'].includes(
-    algorithmId
-  ) && !(algorithmId === 'dfs' && (params.dfsMode || 'cycle') === 'cycle');
-
-  const needsTarget = ['bfs', 'dfs', 'dijkstra', 'bellman_ford', 'auto_sp'].includes(
-    algorithmId
-  ) && !(algorithmId === 'dfs' && (params.dfsMode || 'cycle') !== 'path');
+  const { needsSource, needsTarget } = getAlgorithmInputRequirements(algorithmId, params);
 
   return (
     <div className="app-shell">
@@ -1323,6 +1360,7 @@ export default function App() {
               ? {
                   ...activeLargeGraph,
                   hasLocalFile: Boolean(activeLargeGraph.localFile),
+                  firstVertexLabel: activeLargeGraph.firstVertexLabel || '1',
                 }
               : null
           }
@@ -1330,6 +1368,11 @@ export default function App() {
           onClearLargeGraph={handleClearLargeGraph}
           onSelectUploadFile={handleSelectUploadFile}
           onRequestUploadClick={handleRequestUploadClick}
+          onSearchLargeVertices={
+            activeLargeGraph?.id
+              ? (q) => searchUserGraphVertices(activeLargeGraph.id, { q, limit: 50 })
+              : null
+          }
           displayLabels={graph?.displayLabels ?? null}
           onOpenGenerator={() => setGeneratorOpen(true)}
           onOpenCompare={handleOpenCompare}
@@ -1340,12 +1383,22 @@ export default function App() {
           onAlgorithmChange={(id) => {
             resetSimulation();
             resetServerJob();
+            algorithmIdRef.current = id;
             setAlgorithmId(id);
+          }}
+          onAlgorithmSelectionChange={(nextId, nextParams) => {
+            resetSimulation();
+            resetServerJob();
+            algorithmIdRef.current = nextId;
+            setAlgorithmId(nextId);
+            paramsRef.current = nextParams;
+            setParams(nextParams);
           }}
           params={params}
           onParamsChange={(nextParams) => {
             resetSimulation();
             resetServerJob();
+            paramsRef.current = nextParams;
             setParams(nextParams);
           }}
           onRunSimulation={() => executeAlgorithm(false)}
@@ -1381,17 +1434,29 @@ export default function App() {
             largeGraphMeta={activeLargeGraph}
             canPickSource={needsSource}
             canPickTarget={needsTarget}
+            sourceOptional={algorithmId === 'dfs' && (params.dfsMode || 'cycle') === 'cycle'}
             currentSource={params.source}
             currentTarget={params.target}
             onPickSource={(val) => {
               resetSimulation();
               resetServerJob();
-              setParams((prev) => ({ ...prev, source: val }));
+              setParams((prev) => {
+                const next = { ...prev, source: val };
+                paramsRef.current = next;
+                return next;
+              });
             }}
             onPickTarget={(val) => {
               resetSimulation();
               resetServerJob();
-              setParams((prev) => ({ ...prev, target: val }));
+              setParams((prev) => {
+                const next = { ...prev, target: val };
+                if (algorithmId === 'dfs' && getTaskCategory(algorithmId, prev) === 'path') {
+                  next.dfsMode = hasTargetValue(val) ? 'path' : 'traversal';
+                }
+                paramsRef.current = next;
+                return next;
+              });
             }}
           />
 

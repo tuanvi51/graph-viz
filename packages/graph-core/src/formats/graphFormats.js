@@ -2,6 +2,7 @@ import { JSONParser, TokenType } from '@streamparser/json';
 import { LIMITS, SERVER_LIMITS } from '../limits.js';
 import { sha256Hex } from '../hash.js';
 import { formatWeightUnits, parseStrictInt, parseWeightUnits } from '../graph/fixedPoint.js';
+import { normalizeVertexLabel } from '../graph/graphParser.js';
 import { assertArrayBufferBudget } from '../compactGraph.js';
 import { canonicalizeGraph, serializeCanonicalGraph } from '../canonicalizer.js';
 
@@ -104,17 +105,6 @@ function mapLabeledEdgesToCanonical(rawLabeledEdges, explicitVertices, { directe
   };
 }
 
-function normalizeJsonVertexLabel(value) {
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? String(value) : null;
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    return trimmed.length > 0 ? trimmed : null;
-  }
-  return null;
-}
-
 function stripLeadingBom(text) {
   return text.startsWith('\uFEFF') ? text.slice(1) : text;
 }
@@ -173,8 +163,8 @@ export async function parseGraphStream(lineIterable, options = {}) {
       const [u, v, weight] = Array.isArray(value)
         ? value
         : [value.u ?? value.source ?? value.from, value.v ?? value.target ?? value.to, value.w ?? value.weight];
-      const uLabel = normalizeJsonVertexLabel(u);
-      const vLabel = normalizeJsonVertexLabel(v);
+      const uLabel = normalizeVertexLabel(u);
+      const vLabel = normalizeVertexLabel(v);
       if (uLabel === null || vLabel === null) throw new Error('Nhãn đỉnh cạnh trong JSON không hợp lệ');
       rawLabeledEdges.push({ uLabel, vLabel, weightUnits: weight });
     };
@@ -198,7 +188,7 @@ export async function parseGraphStream(lineIterable, options = {}) {
       }
       if (!Array.isArray(parent)) return;
       if (stack[1].key === 'vertices' || stack[1].key === 'nodes') {
-        const label = normalizeJsonVertexLabel(value);
+        const label = normalizeVertexLabel(value);
         if (label === null) throw new Error('Nhãn đỉnh trong JSON không hợp lệ');
         explicitVertices.add(label);
         if (explicitVertices.size > maxVertices) throw new Error('Quá nhiều đỉnh');
@@ -316,7 +306,9 @@ export async function parseGraphStream(lineIterable, options = {}) {
           },
         };
       }
-      if (!cols[0] || !cols[1]) {
+      const uLabel = normalizeVertexLabel(cols[0]);
+      const vLabel = normalizeVertexLabel(cols[1]);
+      if (!uLabel || !vLabel) {
         return {
           ok: false,
           error: { line: lineNo, reason: `Thiếu tên đỉnh ở dòng ${lineNo}`, suggestion: 'Điền đủ 2 đỉnh.' },
@@ -327,13 +319,13 @@ export async function parseGraphStream(lineIterable, options = {}) {
       if (!wRes.ok) {
         return { ok: false, error: { line: lineNo, reason: wRes.reason, suggestion: wRes.suggestion } };
       }
-      if (cols[0] === cols[1] && wRes.weightUnits < 0) {
+      if (uLabel === vLabel && wRes.weightUnits < 0) {
         return { ok: false, error: { line: lineNo, reason: 'Không hỗ trợ cạnh khuyên âm.', suggestion: 'Xóa cạnh khuyên âm.' } };
       }
 
       rawLabeledEdges.push({
-        uLabel: cols[0],
-        vLabel: cols[1],
+        uLabel,
+        vLabel,
         weightUnits: wRes.weightUnits,
       });
 
@@ -555,13 +547,15 @@ export async function parseGraphStream(lineIterable, options = {}) {
     if (!wRes.ok) {
       return { ok: false, error: { line: item.lineNo, reason: wRes.reason, suggestion: wRes.suggestion } };
     }
-    if (item.tokens[0] === item.tokens[1] && wRes.weightUnits < 0) {
+    const uLabel = normalizeVertexLabel(item.tokens[0]);
+    const vLabel = normalizeVertexLabel(item.tokens[1]);
+    if (uLabel === vLabel && wRes.weightUnits < 0) {
       return { ok: false, error: { line: item.lineNo, reason: 'Không hỗ trợ cạnh khuyên âm.', suggestion: 'Xóa cạnh khuyên âm.' } };
     }
 
     rawLabeledEdges.push({
-      uLabel: item.tokens[0],
-      vLabel: item.tokens[1],
+      uLabel,
+      vLabel,
       weightUnits: wRes.weightUnits,
     });
   }
@@ -734,6 +728,84 @@ export function formatArtifactOutput(artifact, format = 'json', labelMap = null)
 /**
  * Trích xuất đồ thị con kết quả (tối đa maxVertices đỉnh) để vẽ preview trên SVG cho đồ thị lớn.
  */
+function collectConnectedSubgraphFromEdges(edgeTokens, seedVertices, maxVertices, directed) {
+  const parsedAll = [];
+  const adj = new Map();
+  const addAdj = (u, entry) => {
+    let list = adj.get(u);
+    if (!list) {
+      list = [];
+      adj.set(u, list);
+    }
+    list.push(entry);
+  };
+
+  for (let idx = 0; idx < edgeTokens.length; idx++) {
+    const token = edgeTokens[idx];
+    if (!token) continue;
+    const parsed = parseStableEdgeToken(token);
+    parsedAll.push(parsed);
+    addAdj(parsed.u, { edgeIdx: idx, to: parsed.v, parsed });
+    if (!directed && parsed.v !== parsed.u) {
+      addAdj(parsed.v, { edgeIdx: idx, to: parsed.u, parsed });
+    }
+  }
+
+  const orderedSeeds = [];
+  const seedSeen = new Set();
+  const pushSeed = (v) => {
+    if (!Number.isInteger(v) || v < 1 || seedSeen.has(v)) return;
+    seedSeen.add(v);
+    orderedSeeds.push(v);
+  };
+  for (const v of seedVertices || []) pushSeed(v);
+  for (const e of parsedAll) {
+    pushSeed(e.u);
+    pushSeed(e.v);
+  }
+
+  const vertexSet = new Set();
+  const usedEdges = new Set();
+  const parsedEdges = [];
+
+  for (const start of orderedSeeds) {
+    if (vertexSet.has(start) || !adj.has(start)) continue;
+    const neighborsOfStart = adj.get(start) || [];
+    const hasFitNeighbor = neighborsOfStart.some(
+      (entry) =>
+        !usedEdges.has(entry.edgeIdx) &&
+        vertexSet.size +
+          (vertexSet.has(start) ? 0 : 1) +
+          (entry.to !== start && !vertexSet.has(entry.to) ? 1 : 0) <=
+          maxVertices
+    );
+    if (!hasFitNeighbor) continue;
+
+    vertexSet.add(start);
+    const queue = [start];
+    let head = 0;
+    while (head < queue.length) {
+      const u = queue[head++];
+      for (const entry of adj.get(u) || []) {
+        if (usedEdges.has(entry.edgeIdx)) continue;
+        const v = entry.to;
+        const needed = vertexSet.has(v) ? 0 : 1;
+        if (vertexSet.size + needed <= maxVertices) {
+          usedEdges.add(entry.edgeIdx);
+          parsedEdges.push(entry.parsed);
+          if (!vertexSet.has(v)) {
+            vertexSet.add(v);
+            queue.push(v);
+          }
+        }
+      }
+    }
+    if (vertexSet.size >= maxVertices) break;
+  }
+
+  return { vertexSet, parsedEdges };
+}
+
 export function extractPreviewSubgraph(
   result,
   canonicalGraph,
@@ -744,37 +816,76 @@ export function extractPreviewSubgraph(
     return null;
   }
 
-  const omitCycle = result.status === 'UNREACHABLE';
-  const edgeKeys =
-    result.pathEdgeIds || result.treeEdgeIds || (omitCycle ? null : result.cycleEdgeIds) || [];
-  const rawVerts =
-    result.pathVertices ||
-    (omitCycle ? null : result.cycleVertices) ||
-    result.treeVertices ||
-    result.order ||
-    result.visitedVertices ||
-    [];
-
-  const vertexSet = new Set();
-  for (const v of rawVerts) {
-    if (vertexSet.size >= maxVertices) break;
-    vertexSet.add(v);
+  if (result.status === 'UNREACHABLE' || result.status === 'NO_SOLUTION') {
+    return null;
   }
 
-  const parsedEdges = [];
-  for (const ek of edgeKeys) {
-    const parsed = parseStableEdgeToken(ek);
-    const needed =
-      (vertexSet.has(parsed.u) ? 0 : 1) +
-      (parsed.v !== parsed.u && !vertexSet.has(parsed.v) ? 1 : 0);
-    if (vertexSet.size + needed <= maxVertices) {
-      vertexSet.add(parsed.u);
-      vertexSet.add(parsed.v);
-      parsedEdges.push(parsed);
+  const hasPathEdges = Array.isArray(result.pathEdgeIds) && result.pathEdgeIds.length > 0;
+  const hasTreeEdges = Array.isArray(result.treeEdgeIds) && result.treeEdgeIds.length > 0;
+  const hasCycleEdges = Array.isArray(result.cycleEdgeIds) && result.cycleEdgeIds.length > 0;
+  const parentEdgeTokens = Array.isArray(result.parentTree?.parentEdgeIds)
+    ? result.parentTree.parentEdgeIds.filter(Boolean)
+    : [];
+  const hasParentTreeEdges = parentEdgeTokens.length > 0;
+
+  let vertexSet = new Set();
+  let parsedEdges = [];
+
+  if (hasTreeEdges) {
+    const seeds = Array.isArray(result.treeVertices) ? result.treeVertices : [];
+    ({ vertexSet, parsedEdges } = collectConnectedSubgraphFromEdges(
+      result.treeEdgeIds,
+      seeds,
+      maxVertices,
+      false
+    ));
+  } else if (!hasPathEdges && !hasCycleEdges && hasParentTreeEdges) {
+    const seeds =
+      Number.isInteger(result.parentTree?.source) && result.parentTree.source >= 1
+        ? [result.parentTree.source]
+        : [];
+    ({ vertexSet, parsedEdges } = collectConnectedSubgraphFromEdges(
+      parentEdgeTokens,
+      seeds,
+      maxVertices,
+      Boolean(canonicalGraph.directed)
+    ));
+  } else {
+    const edgeKeys = hasPathEdges
+      ? result.pathEdgeIds
+      : hasCycleEdges
+        ? result.cycleEdgeIds
+        : [];
+    const rawVerts =
+      result.pathVertices ||
+      result.cycleVertices ||
+      result.treeVertices ||
+      result.order ||
+      result.visitedVertices ||
+      [];
+
+    for (const v of rawVerts) {
+      if (vertexSet.size >= maxVertices) break;
+      vertexSet.add(v);
+    }
+
+    for (const ek of edgeKeys) {
+      const parsed = parseStableEdgeToken(ek);
+      const needed =
+        (vertexSet.has(parsed.u) ? 0 : 1) +
+        (parsed.v !== parsed.u && !vertexSet.has(parsed.v) ? 1 : 0);
+      if (vertexSet.size + needed <= maxVertices) {
+        vertexSet.add(parsed.u);
+        vertexSet.add(parsed.v);
+        parsedEdges.push(parsed);
+      }
     }
   }
 
   if (vertexSet.size === 0 || vertexSet.size > maxVertices) {
+    return null;
+  }
+  if (parsedEdges.length === 0 && vertexSet.size > 1) {
     return null;
   }
 

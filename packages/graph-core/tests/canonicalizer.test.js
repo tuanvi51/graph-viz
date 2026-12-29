@@ -166,6 +166,30 @@ describe('buildCacheKey', () => {
       algoVersions: { dijkstra: kDij.algoVersion + 1 },
     });
     expect(bumped.cacheKey).not.toBe(kDij.cacheKey);
+
+    // DFS cycle distinguishes whole-graph (no source) vs specific source vertex
+    const kDfsAll = buildCacheKey({
+      graphHash: posHash,
+      requestedAlgorithmId: 'dfs',
+      graphMeta: posWeighted,
+      params: { dfsMode: 'cycle' },
+    });
+    const kDfsFrom1 = buildCacheKey({
+      graphHash: posHash,
+      requestedAlgorithmId: 'dfs',
+      graphMeta: posWeighted,
+      params: { dfsMode: 'cycle', source: 1 },
+    });
+    const kDfsFrom2 = buildCacheKey({
+      graphHash: posHash,
+      requestedAlgorithmId: 'dfs',
+      graphMeta: posWeighted,
+      params: { dfsMode: 'cycle', source: 2 },
+    });
+    expect(kDfsAll.normalizedParams).toEqual({ dfsMode: 'cycle' });
+    expect(kDfsFrom1.normalizedParams).toEqual({ dfsMode: 'cycle', source: 1 });
+    expect(kDfsAll.cacheKey).not.toBe(kDfsFrom1.cacheKey);
+    expect(kDfsFrom1.cacheKey).not.toBe(kDfsFrom2.cacheKey);
   });
 
   it('normalizes prim empty source, rejects dfs 0 vertices, and enforces shared jobParamsSchema bounds', async () => {

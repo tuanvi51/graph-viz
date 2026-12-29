@@ -1,22 +1,11 @@
 import { LIMITS } from './limits.js';
 import { parseStrictInt, parseWeightUnits } from './graph/fixedPoint.js';
-import { normalizeGraphData } from './graph/graphParser.js';
+import { normalizeGraphData, normalizeVertexLabel } from './graph/graphParser.js';
 import { canonicalizeGraph, computeGraphHash } from './canonicalizer.js';
 import { serializeCanonicalText } from './formats/graphFormats.js';
 
 function stripLeadingBom(text) {
   return text.startsWith('\uFEFF') ? text.slice(1) : text;
-}
-
-function normalizeVertexLabel(value) {
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? String(value) : null;
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    return trimmed.length > 0 ? trimmed : null;
-  }
-  return null;
 }
 
 function resolveFlexibleWeight(effWeighted, rawWeightToken, lineNo, allowFlexible) {
@@ -274,7 +263,9 @@ export function parseFlexibleGraphInput(rawText, options = {}) {
     maxEdges = LIMITS.MAX_EDGES,
     flexibleWeights = true,
     preferExplicitFlags = false,
+    preserveVertexLabelCase = false,
   } = options || {};
+  const parseVertexLabel = (value) => normalizeVertexLabel(value, preserveVertexLabelCase);
 
   const text = typeof rawText === 'string' ? stripLeadingBom(rawText) : '';
   const trimmedFull = text.trim();
@@ -352,7 +343,7 @@ export function parseFlexibleGraphInput(rawText, options = {}) {
       : null;
     if (rawJsonVertices) {
       for (const v of rawJsonVertices) {
-        const lbl = normalizeVertexLabel(v);
+        const lbl = parseVertexLabel(v);
         if (lbl === null) {
           return {
             ok: false,
@@ -391,8 +382,8 @@ export function parseFlexibleGraphInput(rawText, options = {}) {
             item.w ?? item.weight,
           ];
 
-      const uLabel = normalizeVertexLabel(rawU);
-      const vLabel = normalizeVertexLabel(rawV);
+      const uLabel = parseVertexLabel(rawU);
+      const vLabel = parseVertexLabel(rawV);
       if (uLabel === null || vLabel === null) {
         return {
           ok: false,
@@ -514,7 +505,9 @@ export function parseFlexibleGraphInput(rawText, options = {}) {
         };
       }
 
-      if (!cols[0] || !cols[1]) {
+      const uLabel = parseVertexLabel(cols[0]);
+      const vLabel = parseVertexLabel(cols[1]);
+      if (!uLabel || !vLabel) {
         return {
           ok: false,
           error: {
@@ -527,7 +520,7 @@ export function parseFlexibleGraphInput(rawText, options = {}) {
 
       const wRes = resolveFlexibleWeight(effWeighted, cols[2], sourceLine, flexibleWeights);
       if (!wRes.ok) return wRes;
-      if (cols[0] === cols[1] && wRes.weightUnits < 0) {
+      if (uLabel === vLabel && wRes.weightUnits < 0) {
         return {
           ok: false,
           error: {
@@ -541,8 +534,8 @@ export function parseFlexibleGraphInput(rawText, options = {}) {
       if (wRes.ignored) ignoredWeightCount += 1;
 
       rawLabeledEdges.push({
-        uLabel: cols[0],
-        vLabel: cols[1],
+        uLabel,
+        vLabel,
         weightUnits: wRes.weightUnits,
         weightLabel: wRes.weightLabel,
         sourceLine,
@@ -738,7 +731,9 @@ export function parseFlexibleGraphInput(rawText, options = {}) {
 
     const wRes = resolveFlexibleWeight(effWeighted, toks[2], item.sourceLine, flexibleWeights);
     if (!wRes.ok) return wRes;
-    if (toks[0] === toks[1] && wRes.weightUnits < 0) {
+    const uLabel = parseVertexLabel(toks[0]);
+    const vLabel = parseVertexLabel(toks[1]);
+    if (uLabel === vLabel && wRes.weightUnits < 0) {
       return {
         ok: false,
         error: {
@@ -752,8 +747,8 @@ export function parseFlexibleGraphInput(rawText, options = {}) {
     if (wRes.ignored) ignoredWeightCount += 1;
 
     rawLabeledEdges.push({
-      uLabel: toks[0],
-      vLabel: toks[1],
+      uLabel,
+      vLabel,
       weightUnits: wRes.weightUnits,
       weightLabel: wRes.weightLabel,
       sourceLine: item.sourceLine,
