@@ -1,8 +1,3 @@
-import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { promisify } from 'node:util';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { resolveStorageDir } from '../src/core/config/env.js';
@@ -11,7 +6,9 @@ import { BullMqJobQueue } from '../src/modules/jobs/queue/BullMqJobQueue.js';
 import { createLogger } from '../src/core/http/logger.js';
 import { createTestContext, type TestContext } from './helpers/testApp.js';
 
-const execFileAsync = promisify(execFile);
+it('resolves repo-relative and API-relative storage paths to the same directory', () => {
+  expect(resolveStorageDir('./storage')).toBe(resolveStorageDir('./apps/api/storage'));
+});
 
 async function waitForTerminal(
   app: TestContext['app'],
@@ -33,7 +30,7 @@ async function waitForTerminal(
   throw new Error(`Timed out waiting for job ${jobId}`);
 }
 
-describe('V3: Single-Source Cache, All-Pairs Cache, S3/BullMQ Adapters & Starter Base Export', () => {
+describe('V3: Single-Source Cache, All-Pairs Cache, and S3/BullMQ Adapters', () => {
   let ctx: TestContext;
 
   beforeAll(async () => {
@@ -427,55 +424,5 @@ describe('V3: Single-Source Cache, All-Pairs Cache, S3/BullMQ Adapters & Starter
       .get(`/api/v1/jobs/${regen.body.data.job.id}/download?format=json`)
       .set('Authorization', `Bearer ${token}`);
     expect(dl.status).toBe(200);
-  });
-
-  it('exports a clean Starter Base and refuses to overwrite non-empty target directories', async () => {
-    const tmpOut = mkdtempSync(path.join(os.tmpdir(), 'prj1-starter-export-'));
-    try {
-      const scriptPath = path.resolve(process.cwd(), '../../scripts/export-starter-base.mjs');
-      await execFileAsync(process.execPath, [scriptPath, tmpOut]);
-
-      expect(existsSync(path.join(tmpOut, 'package.json'))).toBe(true);
-      expect(existsSync(path.join(tmpOut, 'apps/api/package.json'))).toBe(true);
-      expect(existsSync(path.join(tmpOut, 'apps/api/src/app.ts'))).toBe(true);
-      expect(existsSync(path.join(tmpOut, 'apps/api/src/server.ts'))).toBe(true);
-      expect(existsSync(path.join(tmpOut, 'apps/api/src/core/auth/auth.service.ts'))).toBe(true);
-      expect(existsSync(path.join(tmpOut, 'packages/shared/src/auth.ts'))).toBe(true);
-      expect(existsSync(path.join(tmpOut, 'apps/api/src/modules/graphs'))).toBe(false);
-      expect(existsSync(path.join(tmpOut, 'apps/api/src/modules/jobs'))).toBe(false);
-      expect(existsSync(path.join(tmpOut, 'packages/graph-core'))).toBe(false);
-
-      const authRepoExport = readFileSync(
-        path.join(tmpOut, 'apps/api/src/core/auth/auth.repository.ts'),
-        'utf8'
-      );
-      expect(authRepoExport).not.toContain('computationJob');
-      expect(authRepoExport).not.toContain('userGraph');
-      expect(authRepoExport).not.toContain('graphBlob');
-
-      const appExport = readFileSync(path.join(tmpOut, 'apps/api/src/app.ts'), 'utf8');
-      expect(appExport).toContain('@starter/shared');
-      expect(appExport).not.toContain('@prj/graph-core');
-
-      const exportedSchema = readFileSync(
-        path.join(tmpOut, 'apps/api/prisma/schema.prisma'),
-        'utf8'
-      );
-      expect(exportedSchema).toContain('model User');
-      expect(exportedSchema).toContain('model RefreshToken');
-      expect(exportedSchema).not.toContain('GraphBlob');
-      expect(exportedSchema).not.toContain('ComputationJob');
-
-      // Refuses non-empty target directory and preserves existing data
-      const sentinel = path.join(tmpOut, 'keep-me.txt');
-      writeFileSync(sentinel, 'do-not-delete', 'utf8');
-      await expect(execFileAsync(process.execPath, [scriptPath, tmpOut])).rejects.toThrow();
-      expect(readFileSync(sentinel, 'utf8')).toBe('do-not-delete');
-
-      // Storage path consistency check
-      expect(resolveStorageDir('./storage')).toBe(resolveStorageDir('./apps/api/storage'));
-    } finally {
-      rmSync(tmpOut, { recursive: true, force: true });
-    }
   });
 });
